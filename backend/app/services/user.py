@@ -12,7 +12,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import hash_password
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.schemas.user import UserCreate
 
 
@@ -59,20 +59,53 @@ async def get_user_by_id(db: AsyncSession, user_id: int) -> User | None:
     return result.scalar_one_or_none()
 
 
-async def list_members(db: AsyncSession, search: str | None = None) -> list[User]:
-    """List all users (members, coaches, admins), optionally filtered by a
-    substring match on username, email, full name, or phone number. Backs
-    the coach-facing athlete roster in the dashboard."""
-    stmt = select(User).order_by(User.username)
+# REPLACE list_members in backend/app/services/user.py with this
+# (also change the import to: from app.models.user import User, UserRole)
 
-    if search and search.strip():
-        pattern = f"%{search.strip()}%"
+ROLE_KEYWORDS: dict[str, UserRole] = {
+    "member": UserRole.member,
+    "members": UserRole.member,
+    "coach": UserRole.coach,
+    "coaches": UserRole.coach,
+    "admin": UserRole.admin,
+    "admins": UserRole.admin,
+}
+
+
+def _parse_search(search: str | None) -> tuple[UserRole | None, str]:
+    """'coach' -> (coach, ''); 'coach ali' -> (coach, 'ali'); 'ali' -> (None, 'ali')."""
+    role: UserRole | None = None
+    rest: list[str] = []
+    for token in (search or "").split():
+        keyword_role = ROLE_KEYWORDS.get(token.lower())
+        if keyword_role is not None and role is None:
+            role = keyword_role
+        else:
+            rest.append(token)
+    return role, " ".join(rest)
+
+
+async def list_members(
+    db: AsyncSession, search: str | None = None, role: UserRole | None = None
+) -> list[User]:
+    """List users, filtered by role keyword / explicit role and a text match on
+    username, email, full name or phone. An explicit `role` wins over a typed keyword."""
+    keyword_role, text_query = _parse_search(search)
+    effective_role = role or keyword_role
+
+    stmt = select(User).order_by(User.username)
+    if effective_role is not None:
+        stmt = stmt.where(User.role == effective_role)
+
+    if text_query:
+        escaped = text_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
         stmt = stmt.where(
             or_(
-                User.username.ilike(pattern),
-                User.email.ilike(pattern),
-                User.full_name.ilike(pattern),
-                User.phone.ilike(pattern),
+                User.username.ilike(pattern, escape="\\"),
+                User.email.ilike(pattern, escape="\\"),
+                User.full_name.ilike(pattern, escape="\\"),
+                User.phone.ilike(pattern, escape="\\"),
             )
         )
 

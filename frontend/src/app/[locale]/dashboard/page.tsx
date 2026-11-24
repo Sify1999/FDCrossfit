@@ -1,12 +1,14 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLocale, useTranslations } from "next-intl";
 import { useRouter } from "@/lib/navigation";
-import { api, ApiError } from "@/lib/api-client";
+import { api, ApiError, getErrorMessage } from "@/lib/api-client";
 import { clearTokens, fetchCurrentUser, type CurrentUser } from "@/lib/auth";
 import MyRecordsModal from "../components/MyRecordsModal";
-import AthleteRosterModal from "../components/AthleteRosterModal";
+import RecordsEditor from "../components/RecordsEditor";
+import { useBodyScrollLock } from "../components/useScrollLock";
 import WorkoutComments from "../components/WorkoutComments";
 import WorkoutSectionModal from "../components/workout-builder/WorkoutSectionModal";
 import type { WorkoutSection as StructuredSection } from "../components/workout-builder/types";
@@ -15,51 +17,72 @@ import { ConfirmDialog } from "../components/workout-builder/UiHelpers";
 import LogWorkoutModal, { type SectionForLog } from "../components/LogWorkoutModal";
 import WorkoutLogsViewer from "../components/WorkoutLogsViewer";
 
-// ─── Sidebar Icons ────────────────────────────────────────────────────
+// ─────────────────────────────────────────────
+// Icons — one tiny helper so every icon shares the same stroke style
+// ─────────────────────────────────────────────
 
-function IconHomeSVG({ className, size = 20 }: { className?: string; size?: number }) {
+const ICON_PATHS = {
+  home: "M3 10.5 12 3l9 7.5M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5",
+  athletes:
+    "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75",
+  cycles: "M21 12a9 9 0 1 1-3-6.7M21 4v5h-5",
+  logout: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9",
+  left: "M15 18l-6-6 6-6",
+  right: "M9 18l6-6-6-6",
+  up: "M18 15l-6-6-6 6",
+  down: "M6 9l6 6 6-6",
+  plus: "M12 5v14M5 12h14",
+  pencil: "M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z",
+  trash:
+    "M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-.9 12.1A2 2 0 0 1 16.1 20H7.9a2 2 0 0 1-2-1.9L5 6",
+  menu: "M4 6h16M4 12h16M4 18h16",
+  x: "M18 6 6 18M6 6l12 12",
+  search: "M21 21l-4.3-4.3M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z",
+  trophy:
+    "M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M10 14.7V17c0 .6-.5 1-1.1 1.2C7.8 18.5 7 19.8 7 21M14 14.7V17c0 .6.5 1 1.1 1.2 1.1.3 1.9 1.6 1.9 2.8M18 2H6v7a6 6 0 0 0 12 0V2Z",
+  check: "M20 6 9 17l-5-5",
+  shield: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  alert: "M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z",
+  clipboard: "M9 4h6M9 2h6a1 1 0 0 1 1 1v2H8V3a1 1 0 0 1 1-1ZM8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6M9 16h4",
+} as const;
+
+type IconName = keyof typeof ICON_PATHS;
+
+function Ico({
+  name,
+  size = 18,
+  className = "",
+  stroke = 1.9,
+}: {
+  name: IconName;
+  size?: number;
+  className?: string;
+  stroke?: number;
+}) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className ?? ""}>
-      <rect x="5" y="10" width="14" height="12" rx="1.5" />
-      <polyline points="3,7 12,1 21,7" />
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={stroke}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d={ICON_PATHS[name]} />
     </svg>
   );
 }
-
-function IconAthletesSVG({ className, size = 20 }: { className?: string; size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className ?? ""}>
-      <circle cx="8" cy="6" r="4" />
-      <path d="M8 10v6M6 11v-2M10 11v-2M8 16v4" />
-      <circle cx="17" cy="6" r="4" />
-      <path d="M17 10v6M15 11v-2M19 11v-2M17 16v4" />
-    </svg>
-  );
-}
-
-function IconCyclesSVG({ className, size = 20 }: { className?: string; size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className ?? ""}>
-      <circle cx="12" cy="12" r="8" />
-      <polyline points="12 4 16 7 20 12 16 17 12 20" />
-      <polyline points="12 20 8 17 4 12 8 7 12 4" />
-    </svg>
-  );
-}
-
-function IconLogoutSVG({ className, size = 20 }: { className?: string; size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className ?? ""}>
-      <path d="M12 4v16M5 12h14" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-type DashboardView = "home" | "athletes" | "training-cycles";
 
 // ─────────────────────────────────────────────
 // Types
 // ─────────────────────────────────────────────
+
+type DashboardView = "home" | "athletes" | "training-cycles";
 
 type WorkoutSection = {
   id: string;
@@ -73,116 +96,81 @@ type Workout = {
   sections: WorkoutSection[];
 };
 
-type ApiWorkout = {
+type TrainingCycle = {
   id: number;
-  date: string;
+  name: string;
+  day_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+type CycleWorkout = {
+  id: number;
   title: string;
   coach_name: string | null;
   sections: WorkoutSection[];
+  cycle_id: number;
+  day_number: number;
 };
 
-type CalendarDay = {
-  date: Date;
-  dateKey: string;
-  weekday: string;
-  dayNum: string;
-  month: string;
+type Athlete = {
+  id: number;
+  username: string;
+  email: string;
+  full_name: string | null;
+  phone: string | null;
+  role: Role;
 };
 
-const INITIAL_DAY_COUNT = 30; // forward from today, inclusive of today
-const LOAD_MORE_COUNT = 30;
-const MAX_DAY_COUNT = 180; // forward cap
-
-const LOAD_PREV_COUNT = 7; // one week per click, backward
-const MAX_DAYS_BEFORE = 90; // backward cap
-
-function toDateKey(date: Date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-/** Builds `count` consecutive days starting `startOffsetDays` away from
- * today (negative = into the past, 0 = starts today, positive = starts
- * in the future). Used for both the forward ("+30 Days") and backward
- * ("-7 Days") windows — same function, different offset/count. */
-function buildDaysWindow(
-  locale: string,
-  startOffsetDays: number,
-  count: number
-): CalendarDay[] {
-  const days: CalendarDay[] = [];
-
-  const weekdayFmt = new Intl.DateTimeFormat(locale, { weekday: "short" });
-  const monthFmt = new Intl.DateTimeFormat(locale, { month: "short" });
-  const dayFmt = new Intl.DateTimeFormat(locale, { day: "numeric" });
-
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-
-  const start = new Date(
-    today.getFullYear(),
-    today.getMonth(),
-    today.getDate() + startOffsetDays
-  );
-
-  for (let i = 0; i < count; i++) {
-    const date = new Date(
-      start.getFullYear(),
-      start.getMonth(),
-      start.getDate() + i
-    );
-
-    days.push({
-      date,
-      dateKey: toDateKey(date),
-      weekday: weekdayFmt.format(date),
-      dayNum: dayFmt.format(date),
-      month: monthFmt.format(date),
-    });
-  }
-
-  return days;
-}
-
-function newSectionId() {
-  return Math.random().toString(36).slice(2, 9);
-}
+const DAYS_PER_WEEK = 7;
+const ADD_DAYS_STEP = 30;
 
 // ─────────────────────────────────────────────
 // Backend calls
 // ─────────────────────────────────────────────
 
-async function fetchWorkoutsInRange(
-  from: string,
-  to: string
-): Promise<Record<string, Workout>> {
-  const result = await api.get<ApiWorkout[]>(
-    `/workouts?date_from=${from}&date_to=${to}`
-  );
-
-  const map: Record<string, Workout> = {};
-  for (const w of result) {
-    map[w.date] = {
-      title: w.title,
-      coachName: w.coach_name ?? undefined,
-      sections: w.sections,
-    };
-  }
-  return map;
+/** Coaches and admins see every cycle; members only see the ones assigned to them. */
+async function fetchCycles(seesAll: boolean): Promise<TrainingCycle[]> {
+  return api.get<TrainingCycle[]>(seesAll ? "/cycles" : "/cycle-assignments/mine");
 }
 
-async function persistWorkout(dateKey: string, workout: Workout): Promise<void> {
-  await api.put<ApiWorkout>(`/workouts/${dateKey}`, {
+async function createCycle(name: string): Promise<TrainingCycle> {
+  return api.post<TrainingCycle>("/cycles", { name });
+}
+
+async function updateCycle(
+  cycleId: number,
+  data: { name?: string; day_count?: number }
+): Promise<TrainingCycle> {
+  return api.put<TrainingCycle>(`/cycles/${cycleId}`, data);
+}
+
+async function deleteCycle(cycleId: number): Promise<void> {
+  await api.delete(`/cycles/${cycleId}`);
+}
+
+async function fetchCycleWorkouts(
+  cycleId: number,
+  dayFrom: number,
+  dayTo: number
+): Promise<CycleWorkout[]> {
+  return api.get<CycleWorkout[]>(`/cycles/${cycleId}/workouts?day_from=${dayFrom}&day_to=${dayTo}`);
+}
+
+async function persistCycleWorkout(
+  cycleId: number,
+  dayNumber: number,
+  workout: Workout
+): Promise<CycleWorkout> {
+  return api.put<CycleWorkout>(`/cycles/${cycleId}/days/${dayNumber}`, {
     title: workout.title,
     coach_name: workout.coachName || null,
     sections: workout.sections,
   });
 }
 
-async function deleteWorkoutRemote(dateKey: string): Promise<void> {
-  await api.delete(`/workouts/${dateKey}`);
+async function deleteCycleWorkoutRemote(cycleId: number, dayNumber: number): Promise<void> {
+  await api.delete(`/cycles/${cycleId}/days/${dayNumber}`);
 }
 
 /** Extract movement names + prescribed values from a workout's structured sections for logging */
@@ -191,7 +179,6 @@ function extractMovementsForLog(sections: WorkoutSection[]): SectionForLog[] {
     let movementDefs: SectionForLog["movements"] = [];
 
     if (s.type === "single" && s.movement_name) {
-      // Expand movement_sets into individual rows (one per set)
       if (s.movement_sets && s.movement_sets.length > 0) {
         movementDefs = s.movement_sets.map((ms: any, i: number) => ({
           movement_name: `${s.movement_name} (Set ${i + 1})`,
@@ -201,16 +188,16 @@ function extractMovementsForLog(sections: WorkoutSection[]): SectionForLog[] {
           hideSets: true,
         }));
       } else {
-        movementDefs = [{
-          movement_name: s.movement_name,
-          prescribed_reps: s.reps || "",
-          prescribed_unit: "reps",
-          prescribed_weight: s.weight || null,
-        }];
+        movementDefs = [
+          {
+            movement_name: s.movement_name,
+            prescribed_reps: s.reps || "",
+            prescribed_unit: "reps",
+            prescribed_weight: s.weight || null,
+          },
+        ];
       }
-
     } else if (s.type === "complex" || s.type === "conditioning") {
-      // Collect movements from both flat movements array and EMOM interval_groups
       let allMovements: any[] = [];
       if (s.movements) allMovements = allMovements.concat(s.movements);
       if (s.format === "EMOM" && s.interval_groups) {
@@ -218,14 +205,15 @@ function extractMovementsForLog(sections: WorkoutSection[]): SectionForLog[] {
           if (group.movements) allMovements = allMovements.concat(group.movements);
         }
       }
-      movementDefs = allMovements.map((m: any) => ({
-        movement_name: m.movement_name || "",
-        prescribed_reps: m.reps || "",
-        prescribed_unit: m.unit || "reps",
-        prescribed_weight: m.weight || null,
-        // Conditioning movements don't use sets
-        hideSets: s.type === "conditioning",
-      })).filter((m: any) => m.movement_name);
+      movementDefs = allMovements
+        .map((m: any) => ({
+          movement_name: m.movement_name || "",
+          prescribed_reps: m.reps || "",
+          prescribed_unit: m.unit || "reps",
+          prescribed_weight: m.weight || null,
+          hideSets: s.type === "conditioning",
+        }))
+        .filter((m: any) => m.movement_name);
     }
 
     return {
@@ -244,20 +232,968 @@ function extractMovementsForLog(sections: WorkoutSection[]): SectionForLog[] {
   });
 }
 
+// ─────────────────────────────────────────────
+// Day slider
+//   - mouse: click-and-drag with momentum (drag never swallows a real click)
+//   - touch: native scrolling
+//   - trackpad / wheel: vertical wheel scrolls the slider sideways, but only
+//     while it can still move, so the page never gets "stuck"
+//   - arrows (desktop) + keyboard ← →
+//   - the selected day is always centred
+// ─────────────────────────────────────────────
+
+function DaySlider({
+  count,
+  selected,
+  programmed,
+  onSelect,
+  onAddDays,
+}: {
+  count: number;
+  selected: number;
+  programmed: Set<number>;
+  onSelect: (day: number) => void;
+  onAddDays?: () => void;
+}) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const [dragging, setDragging] = useState(false);
+  const suppressClick = useRef(false);
+  const momentumRef = useRef<number | null>(null);
+  const firstCenter = useRef(true);
+
+  const updateEdges = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const max = el.scrollWidth - el.clientWidth;
+    const next = { left: el.scrollLeft > 4, right: el.scrollLeft < max - 4 };
+    setEdges((prev) => (prev.left === next.left && prev.right === next.right ? prev : next));
+  }, []);
+
+  const stopMomentum = useCallback(() => {
+    if (momentumRef.current !== null) {
+      cancelAnimationFrame(momentumRef.current);
+      momentumRef.current = null;
+    }
+  }, []);
+
+  // Edge state: on scroll, resize and when the number of days changes.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    updateEdges();
+    el.addEventListener("scroll", updateEdges, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateEdges) : null;
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", updateEdges);
+      ro?.disconnect();
+    };
+  }, [updateEdges, count]);
+
+  // Keep the selected day centred.
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const card = scroller.querySelector<HTMLElement>(`[data-day="${selected}"]`);
+    if (!card) return;
+    const left = card.offsetLeft - (scroller.clientWidth - card.offsetWidth) / 2;
+    scroller.scrollTo({ left, behavior: firstCenter.current ? "auto" : "smooth" });
+    firstCenter.current = false;
+  }, [selected, count]);
+
+  // Wheel → horizontal. Non-passive so we can preventDefault, but only when
+  // the slider can still move in that direction.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    function onWheel(e: WheelEvent) {
+      if (!el) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return; // already horizontal
+      const max = el.scrollWidth - el.clientWidth;
+      if (max <= 0) return;
+      const goingRight = e.deltaY > 0;
+      const canMove = goingRight ? el.scrollLeft < max - 1 : el.scrollLeft > 1;
+      if (!canMove) return;
+      e.preventDefault();
+      stopMomentum();
+      el.scrollLeft += e.deltaY;
+    }
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [stopMomentum]);
+
+  useEffect(() => stopMomentum, [stopMomentum]);
+
+  function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (e.pointerType !== "mouse" || e.button !== 0) return;
+    const el = scrollerRef.current;
+    if (!el) return;
+
+    stopMomentum();
+    suppressClick.current = false;
+
+    const startX = e.clientX;
+    const startScroll = el.scrollLeft;
+    let moved = false;
+    let lastX = startX;
+    let lastT = performance.now();
+    let velocity = 0; // px per ms, in scrollLeft direction
+
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      if (!moved && Math.abs(dx) > 5) {
+        moved = true;
+        setDragging(true);
+      }
+      if (!moved) return;
+      el.scrollLeft = startScroll - dx;
+      const now = performance.now();
+      const dt = now - lastT;
+      if (dt > 0) velocity = 0.7 * velocity + 0.3 * ((lastX - ev.clientX) / dt);
+      lastX = ev.clientX;
+      lastT = now;
+    };
+
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      if (!moved) return;
+      suppressClick.current = true;
+      setDragging(false);
+
+      // Only glide if the pointer was still moving when released.
+      if (performance.now() - lastT > 80 || Math.abs(velocity) < 0.05) return;
+      const step = () => {
+        velocity *= 0.94;
+        if (Math.abs(velocity) < 0.02) {
+          momentumRef.current = null;
+          return;
+        }
+        const before = el.scrollLeft;
+        el.scrollLeft += velocity * 16;
+        if (el.scrollLeft === before) {
+          momentumRef.current = null;
+          return;
+        }
+        momentumRef.current = requestAnimationFrame(step);
+      };
+      momentumRef.current = requestAnimationFrame(step);
+    };
+
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  }
+
+  function handleClickCapture(e: React.MouseEvent) {
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+
+  function scrollByPage(dir: -1 | 1) {
+    const el = scrollerRef.current;
+    if (!el) return;
+    stopMomentum();
+    el.scrollBy({ left: dir * el.clientWidth * 0.7, behavior: "smooth" });
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent) {
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      onSelect(Math.max(1, selected - 1));
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      onSelect(Math.min(count, selected + 1));
+    }
+  }
+
+  const days = useMemo(() => Array.from({ length: count }, (_, i) => i + 1), [count]);
+
+  return (
+    <div className="relative" onKeyDown={handleKeyDown}>
+      {/* Edge fades */}
+      <span
+        aria-hidden
+        className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-12 bg-gradient-to-r from-gray-950 to-transparent transition-opacity duration-200 ${
+          edges.left ? "opacity-100" : "opacity-0"
+        }`}
+      />
+      <span
+        aria-hidden
+        className={`pointer-events-none absolute inset-y-0 right-0 z-10 w-12 bg-gradient-to-l from-gray-950 to-transparent transition-opacity duration-200 ${
+          edges.right ? "opacity-100" : "opacity-0"
+        }`}
+      />
+
+      {/* Arrows (desktop) */}
+      <button
+        type="button"
+        onClick={() => scrollByPage(-1)}
+        aria-label="Scroll days left"
+        tabIndex={-1}
+        className={`absolute left-1 top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-gray-900/95 text-gray-200 shadow-lg shadow-black/40 transition hover:border-[#B4E3BD]/60 hover:text-[#B4E3BD] sm:flex ${
+          edges.left ? "opacity-100" : "pointer-events-none opacity-0"
+        }`}
+      >
+        <Ico name="left" size={16} />
+      </button>
+      <button
+        type="button"
+        onClick={() => scrollByPage(1)}
+        aria-label="Scroll days right"
+        tabIndex={-1}
+        className={`absolute right-1 top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-gray-900/95 text-gray-200 shadow-lg shadow-black/40 transition hover:border-[#B4E3BD]/60 hover:text-[#B4E3BD] sm:flex ${
+          edges.right ? "opacity-100" : "pointer-events-none opacity-0"
+        }`}
+      >
+        <Ico name="right" size={16} />
+      </button>
+
+      <div
+        ref={scrollerRef}
+        dir="ltr"
+        role="group"
+        aria-label="Cycle days"
+        onPointerDown={handlePointerDown}
+        onClickCapture={handleClickCapture}
+        className={`relative flex gap-2 overflow-x-auto overscroll-x-contain px-1 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+          dragging ? "cursor-grabbing select-none" : "cursor-grab"
+        }`}
+      >
+        {days.map((day) => {
+          const isSelected = day === selected;
+          const hasWorkout = programmed.has(day);
+          const week = Math.floor((day - 1) / DAYS_PER_WEEK) + 1;
+          return (
+            <button
+              key={day}
+              type="button"
+              data-day={day}
+              draggable={false}
+              aria-pressed={isSelected}
+              aria-label={`Day ${day}${hasWorkout ? ", programmed" : ", empty"}`}
+              onClick={() => onSelect(day)}
+              className={`relative flex min-w-[68px] shrink-0 flex-col items-center rounded-2xl border px-3 py-3 text-center transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B4E3BD]/60 ${
+                isSelected
+                  ? "border-[#B4E3BD] bg-[#B4E3BD] text-black shadow-[0_8px_25px_rgba(180,227,189,0.18)]"
+                  : "border-gray-800 bg-gray-900/80 text-gray-300 hover:border-[#B4E3BD]/50 hover:bg-gray-800"
+              }`}
+            >
+              <span className="text-[10px] font-medium opacity-60">Wk {week}</span>
+              <span className="mt-0.5 text-xl font-bold leading-none tabular-nums">{day}</span>
+              <span
+                className={`mt-2 h-1.5 w-1.5 rounded-full ${
+                  hasWorkout ? (isSelected ? "bg-black/60" : "bg-[#B4E3BD]") : "bg-transparent ring-1 ring-inset ring-gray-700"
+                }`}
+              />
+            </button>
+          );
+        })}
+
+        {onAddDays && (
+          <button
+            type="button"
+            onClick={onAddDays}
+            draggable={false}
+            className="flex min-w-[68px] shrink-0 flex-col items-center justify-center rounded-2xl border border-dashed border-gray-700 px-3 py-3 text-gray-500 transition hover:border-[#B4E3BD]/60 hover:text-[#B4E3BD]"
+          >
+            <Ico name="plus" size={16} />
+            <span className="mt-1 text-[10px] font-semibold">{ADD_DAYS_STEP} days</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────
+// Small shared UI
+// ─────────────────────────────────────────────
+
+const inputClasses =
+  "w-full rounded-xl border border-gray-800 bg-gray-950 px-3 py-2.5 text-sm text-white placeholder:text-gray-600 outline-none transition-colors focus:border-[#B4E3BD]";
+
+function GhostButton({
+  children,
+  onClick,
+  disabled,
+  danger,
+  className = "",
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  danger?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
+        danger
+          ? "border-red-900/50 text-red-400/90 hover:border-red-500/60 hover:bg-red-950/30"
+          : "border-gray-800 text-gray-300 hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD]"
+      } ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function PrimaryButton({
+  children,
+  onClick,
+  disabled,
+  className = "",
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`inline-flex items-center justify-center gap-1.5 rounded-full bg-[#B4E3BD] px-5 py-2.5 text-sm font-semibold text-black transition-all hover:bg-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function sectionTag(s: any): string {
+  if (s.type === "conditioning") return s.format ? String(s.format).replace("_", " ") : "Conditioning";
+  if (s.type === "single") return "Single";
+  if (s.type === "complex") return "Complex";
+  return "Notes";
+}
+
+function SectionBlock({ section }: { section: any }) {
+  const isStructured = section.type && section.type !== "text";
+  let lines: string[] = [];
+  if (isStructured) {
+    try {
+      lines = formatSection(section);
+    } catch {
+      lines = section.content ? section.content.split("\n") : [];
+    }
+  } else {
+    lines = section.content ? section.content.split("\n") : [];
+  }
+
+  return (
+    <div className="rounded-2xl border border-gray-800 bg-gray-950/50 p-4 sm:p-5">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <p className="min-w-0 truncate text-sm font-bold text-[#B4E3BD]">{section.label || "Section"}</p>
+        <span className="shrink-0 rounded-full border border-[#B4E3BD]/25 bg-[#B4E3BD]/10 px-2.5 py-0.5 text-[10px] font-semibold text-[#B4E3BD]">
+          {sectionTag(section)}
+        </span>
+      </div>
+      {lines.length > 0 ? (
+        <div className="whitespace-pre-wrap text-sm leading-6 text-gray-300">
+          {lines.map((line, i) => (
+            <p key={i} className={i === 0 && isStructured ? "font-semibold text-white" : ""}>
+              {line || "\u00A0"}
+            </p>
+          ))}
+        </div>
+      ) : (
+        <p className="text-sm text-gray-600">No details.</p>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────
+// Roles, toast and the athlete context menu
+// ─────────────────────────────────────────────
+
+type Role = "member" | "coach" | "admin";
+
+const ROLE_META: Record<
+  Role,
+  { label: string; plural: string; text: string; bg: string; border: string; hover: string; dot: string }
+> = {
+  member: {
+    label: "Member",
+    plural: "Members",
+    text: "text-emerald-300",
+    bg: "bg-emerald-500/10",
+    border: "border-emerald-500/30",
+    hover: "hover:bg-emerald-500/20 focus-visible:bg-emerald-500/20",
+    dot: "bg-emerald-400",
+  },
+  coach: {
+    label: "Coach",
+    plural: "Coaches",
+    text: "text-amber-300",
+    bg: "bg-amber-400/10",
+    border: "border-amber-400/30",
+    hover: "hover:bg-amber-400/20 focus-visible:bg-amber-400/20",
+    dot: "bg-amber-400",
+  },
+  admin: {
+    label: "Admin",
+    plural: "Admins",
+    text: "text-red-400",
+    bg: "bg-red-500/10",
+    border: "border-red-500/30",
+    hover: "hover:bg-red-500/20 focus-visible:bg-red-500/20",
+    dot: "bg-red-400",
+  },
+};
+
+/** Typing one of these in the athlete search filters by role (the backend understands them too). */
+const ROLE_KEYWORDS: Record<string, Role> = {
+  member: "member",
+  members: "member",
+  coach: "coach",
+  coaches: "coach",
+  admin: "admin",
+  admins: "admin",
+};
+
+function keywordRole(query: string): Role | null {
+  for (const tok of query.toLowerCase().split(/\s+/)) {
+    if (ROLE_KEYWORDS[tok]) return ROLE_KEYWORDS[tok];
+  }
+  return null;
+}
+
+function stripRoleKeywords(query: string): string {
+  return query
+    .split(/\s+/)
+    .filter((tok) => tok && !ROLE_KEYWORDS[tok.toLowerCase()])
+    .join(" ");
+}
+
+function RoleBadge({ role }: { role: Role }) {
+  const m = ROLE_META[role];
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${m.text} ${m.bg} ${m.border}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${m.dot}`} />
+      {m.label}
+    </span>
+  );
+}
+
+type ToastData = { id: number; kind: "success" | "error"; text: string };
+
+function ToastView({ toast, onClose }: { toast: ToastData; onClose: () => void }) {
+  const ok = toast.kind === "success";
+  return createPortal(
+    <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[300] flex justify-center px-4">
+      <div
+        role="status"
+        aria-live="polite"
+        className={`pointer-events-auto flex max-w-md items-center gap-3 rounded-2xl border px-4 py-3 text-sm font-medium shadow-2xl shadow-black/50 backdrop-blur-xl animate-[fadeIn_0.2s_ease-out] ${
+          ok
+            ? "border-[#B4E3BD]/30 bg-[#0f1a13]/95 text-[#B4E3BD]"
+            : "border-red-900/60 bg-[#1c0f0f]/95 text-red-300"
+        }`}
+      >
+        <Ico name={ok ? "check" : "alert"} size={16} stroke={2.4} className="shrink-0" />
+        <span className="min-w-0">{toast.text}</span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Dismiss"
+          className="shrink-0 rounded-full p-1 opacity-60 transition hover:opacity-100"
+        >
+          <Ico name="x" size={14} />
+        </button>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function Spinner({ className = "" }: { className?: string }) {
+  return (
+    <span
+      className={`inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent ${className}`}
+    />
+  );
+}
+
+type SubKey = "cycles" | "role";
+const MENU_W = 248;
+const SUB_W = 232;
+
+/**
+ * Right-click (or ⋯) menu for one athlete.
+ *   - "Add cycle"   → hover/tap opens the cycles list; click assigns (click again to remove)
+ *   - "Change role" → green Member / gold Coach / red Admin rows (Admin only for admins)
+ */
+function AthleteContextMenu({
+  athlete,
+  anchor,
+  actor,
+  cycles,
+  onClose,
+  onRoleChanged,
+  notify,
+}: {
+  athlete: Athlete;
+  anchor: { x: number; y: number };
+  actor: CurrentUser;
+  cycles: TrainingCycle[];
+  onClose: () => void;
+  onRoleChanged: (id: number, role: Role) => void;
+  notify: (kind: "success" | "error", text: string) => void;
+}) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const subRef = useRef<SubKey | null>(null);
+
+  const [layout, setLayout] = useState<{
+    left: number;
+    top: number;
+    flip: boolean;
+    up: boolean;
+    compact: boolean;
+  } | null>(null);
+  const [sub, setSub] = useState<SubKey | null>(null);
+  const [assigned, setAssigned] = useState<Set<number> | null>(null);
+  const [assignedFailed, setAssignedFailed] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  subRef.current = sub;
+
+  const displayName = athlete.full_name || athlete.username;
+  const firstName = displayName.split(" ")[0];
+  const isMember = athlete.role === "member";
+  const actorIsAdmin = actor.role === "admin";
+  const roleBlockedReason =
+    actor.id === athlete.id
+      ? "You can't change your own role"
+      : !actorIsAdmin && athlete.role === "admin"
+        ? "Only admins can change an admin's role"
+        : null;
+  const assignableRoles: Role[] = actorIsAdmin ? ["member", "coach", "admin"] : ["member", "coach"];
+  const sortedCycles = useMemo(() => [...cycles].sort((a, b) => b.id - a.id), [cycles]);
+
+  // Position: clamp inside the viewport, decide which way sub-menus open.
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const m = 8;
+    const left = Math.max(m, Math.min(anchor.x, vw - w - m));
+    const top = Math.max(m, Math.min(anchor.y, vh - h - m));
+    setLayout({
+      left,
+      top,
+      flip: left + w + SUB_W + m > vw,
+      up: top > vh * 0.55,
+      compact: vw < 560,
+    });
+    el.focus({ preventScroll: true });
+  }, [anchor.x, anchor.y]);
+
+  // Which cycles does this athlete already have?
+  useEffect(() => {
+    if (!isMember) return;
+    let cancelled = false;
+    api
+      .get<{ cycle_ids: number[] }>(`/cycle-assignments/user/${athlete.id}`)
+      .then((r) => {
+        if (!cancelled) setAssigned(new Set(r.cycle_ids));
+      })
+      .catch(() => {
+        if (!cancelled) setAssignedFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [athlete.id, isMember]);
+
+  // Close on outside press, Escape, scroll, resize, blur.
+  useEffect(() => {
+    function onPointerDown(e: PointerEvent) {
+      const t = e.target as HTMLElement | null;
+      if (rootRef.current?.contains(t)) return;
+      if (t?.closest?.("[data-menu-trigger]")) return; // the ⋯ button toggles by itself
+      onClose();
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      if (subRef.current) setSub(null);
+      else onClose();
+    }
+    function onScroll(e: Event) {
+      if (rootRef.current?.contains(e.target as Node)) return;
+      onClose();
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onClose);
+    window.addEventListener("blur", onClose);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onClose);
+      window.removeEventListener("blur", onClose);
+    };
+  }, [onClose]);
+
+  useEffect(
+    () => () => {
+      if (hoverTimer.current) clearTimeout(hoverTimer.current);
+    },
+    []
+  );
+
+  function openSub(key: SubKey) {
+    if (hoverTimer.current) clearTimeout(hoverTimer.current);
+    setSub(key);
+  }
+
+  function scheduleClose(key: SubKey) {
+    if (hoverTimer.current) clearTimeout(hoverTimer.current);
+    hoverTimer.current = setTimeout(() => setSub((cur) => (cur === key ? null : cur)), 220);
+  }
+
+  async function toggleCycle(cycle: TrainingCycle) {
+    if (!assigned || busy) return;
+    const has = assigned.has(cycle.id);
+    setBusy(`c${cycle.id}`);
+    try {
+      if (has) await api.delete(`/cycle-assignments/user/${athlete.id}/${cycle.id}`);
+      else await api.put(`/cycle-assignments/user/${athlete.id}/${cycle.id}`);
+      setAssigned((prev) => {
+        const next = new Set(prev ?? []);
+        if (has) next.delete(cycle.id);
+        else next.add(cycle.id);
+        return next;
+      });
+      notify(
+        "success",
+        has ? `Removed “${cycle.name}” from ${firstName}` : `Assigned “${cycle.name}” to ${firstName}`
+      );
+    } catch (err) {
+      notify("error", getErrorMessage(err, "Could not update the cycle assignment."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function changeRole(role: Role) {
+    if (busy || role === athlete.role) return;
+    setBusy(`r${role}`);
+    try {
+      await api.patch(`/users/${athlete.id}/role`, { role });
+      onRoleChanged(athlete.id, role);
+      notify("success", `${firstName} is now ${role === "admin" ? "an" : "a"} ${ROLE_META[role].label.toLowerCase()}`);
+      onClose();
+    } catch (err) {
+      notify("error", getErrorMessage(err, "Could not change the role."));
+      setBusy(null);
+    }
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    const root = rootRef.current;
+    if (!root) return;
+    const level = sub ? "sub" : "top";
+    const items = Array.from(
+      root.querySelectorAll<HTMLElement>(`[data-level="${level}"]:not([disabled])`)
+    );
+    if (!items.length) return;
+    const idx = items.indexOf(document.activeElement as HTMLElement);
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(idx + 1) % items.length]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(idx - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === "ArrowRight" && !sub) {
+      const key = (document.activeElement as HTMLElement | null)?.dataset.sub as SubKey | undefined;
+      if (key) {
+        e.preventDefault();
+        setSub(key);
+        requestAnimationFrame(() =>
+          root.querySelector<HTMLElement>('[data-level="sub"]:not([disabled])')?.focus()
+        );
+      }
+    } else if (e.key === "ArrowLeft" && sub) {
+      e.preventDefault();
+      const key = sub;
+      setSub(null);
+      root.querySelector<HTMLElement>(`[data-sub="${key}"]`)?.focus();
+    }
+  }
+
+  const compact = layout?.compact ?? false;
+  const subWrapClass = compact
+    ? "mt-1"
+    : `absolute ${layout?.flip ? "right-full pr-1.5" : "left-full pl-1.5"} ${layout?.up ? "bottom-0" : "top-0"}`;
+  const subPanelClass = compact
+    ? "ml-3 space-y-1 border-l border-white/10 pl-2"
+    : "w-[232px] space-y-1 rounded-2xl border border-white/10 bg-[#141414] p-1.5 shadow-2xl shadow-black/60";
+
+  const parentBase =
+    "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium outline-none transition disabled:cursor-not-allowed disabled:opacity-45";
+
+  const menu = (
+    <div
+      ref={rootRef}
+      dir="ltr"
+      role="menu"
+      aria-label={`Actions for ${displayName}`}
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+      onContextMenu={(e) => e.preventDefault()}
+      style={{
+        left: layout?.left ?? anchor.x,
+        top: layout?.top ?? anchor.y,
+        visibility: layout ? "visible" : "hidden",
+      }}
+      className="fixed z-[200] w-[248px] rounded-2xl border border-white/10 bg-[#141414]/95 p-1.5 shadow-2xl shadow-black/60 outline-none backdrop-blur-xl animate-[fadeIn_0.12s_ease-out]"
+    >
+      {/* Header */}
+      <div className="flex items-center gap-3 px-3 pb-2.5 pt-2">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#B4E3BD]/15 text-xs font-bold text-[#B4E3BD]">
+          {(athlete.full_name?.trim() || athlete.username).slice(0, 2).toUpperCase()}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-semibold text-white">{displayName}</p>
+          <p className="truncate text-[11px] text-gray-500">@{athlete.username}</p>
+        </div>
+      </div>
+      <div className="mx-2 mb-1.5 h-px bg-white/10" />
+
+      {/* Add cycle */}
+      <div
+        className="relative"
+        onPointerEnter={(e) => {
+          if (e.pointerType === "mouse" && isMember) openSub("cycles");
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === "mouse") scheduleClose("cycles");
+        }}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          data-level="top"
+          data-sub="cycles"
+          disabled={!isMember}
+          aria-haspopup="menu"
+          aria-expanded={sub === "cycles"}
+          onClick={() => setSub((cur) => (compact && cur === "cycles" ? null : "cycles"))}
+          className={`${parentBase} ${
+            sub === "cycles" ? "bg-white/5 text-white" : "text-gray-200 hover:bg-white/5 focus-visible:bg-white/5"
+          }`}
+        >
+          <Ico name="cycles" size={17} className="shrink-0 text-[#B4E3BD]" />
+          <span className="min-w-0 flex-1">
+            <span className="block">Add cycle</span>
+            {!isMember && (
+              <span className="block text-[11px] font-normal text-gray-500">
+                {ROLE_META[athlete.role].plural} already see every cycle
+              </span>
+            )}
+          </span>
+          <Ico
+            name="right"
+            size={15}
+            className={`shrink-0 text-gray-500 transition-transform ${compact && sub === "cycles" ? "rotate-90" : ""}`}
+          />
+        </button>
+
+        {sub === "cycles" && isMember && (
+          <div role="menu" aria-label="Cycles" className={subWrapClass}>
+            <div className={subPanelClass}>
+              <p className="px-3 pb-1 pt-1.5 text-[11px] font-semibold text-gray-500">
+                Assign to {firstName}
+              </p>
+              {assignedFailed ? (
+                <p className="px-3 py-3 text-xs text-red-400">Couldn&apos;t load this athlete&apos;s cycles.</p>
+              ) : assigned === null ? (
+                <p className="flex items-center gap-2 px-3 py-3 text-xs text-gray-500">
+                  <Spinner /> Loading…
+                </p>
+              ) : sortedCycles.length === 0 ? (
+                <p className="px-3 py-3 text-xs leading-relaxed text-gray-500">
+                  No cycles yet. Create one in Training cycles first.
+                </p>
+              ) : (
+                <div className="coach-scroll max-h-64 space-y-0.5 overflow-y-auto">
+                  {sortedCycles.map((c) => {
+                    const on = assigned.has(c.id);
+                    const isBusy = busy === `c${c.id}`;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={on}
+                        data-level="sub"
+                        disabled={busy !== null}
+                        onClick={() => toggleCycle(c)}
+                        title={on ? "Click to remove from this athlete" : "Assign to this athlete"}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm outline-none transition disabled:cursor-wait ${
+                          on
+                            ? "bg-[#B4E3BD]/10 text-[#B4E3BD] hover:bg-[#B4E3BD]/15 focus-visible:bg-[#B4E3BD]/15"
+                            : "text-gray-200 hover:bg-white/5 focus-visible:bg-white/5"
+                        }`}
+                      >
+                        <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                          {isBusy ? <Spinner /> : on ? <Ico name="check" size={14} stroke={2.6} /> : null}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate font-medium">{c.name}</span>
+                        <span className="shrink-0 text-[11px] text-gray-500">{c.day_count}d</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Change role */}
+      <div
+        className="relative"
+        onPointerEnter={(e) => {
+          if (e.pointerType === "mouse" && !roleBlockedReason) openSub("role");
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === "mouse") scheduleClose("role");
+        }}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          data-level="top"
+          data-sub="role"
+          disabled={roleBlockedReason !== null}
+          title={roleBlockedReason ?? undefined}
+          aria-haspopup="menu"
+          aria-expanded={sub === "role"}
+          onClick={() => setSub((cur) => (compact && cur === "role" ? null : "role"))}
+          className={`${parentBase} ${
+            sub === "role" ? "bg-white/5 text-white" : "text-gray-200 hover:bg-white/5 focus-visible:bg-white/5"
+          }`}
+        >
+          <Ico name="shield" size={17} className="shrink-0 text-[#B4E3BD]" />
+          <span className="min-w-0 flex-1">
+            <span className="block">Change role</span>
+            {roleBlockedReason && (
+              <span className="block text-[11px] font-normal text-gray-500">{roleBlockedReason}</span>
+            )}
+          </span>
+          <Ico
+            name="right"
+            size={15}
+            className={`shrink-0 text-gray-500 transition-transform ${compact && sub === "role" ? "rotate-90" : ""}`}
+          />
+        </button>
+
+        {sub === "role" && !roleBlockedReason && (
+          <div role="menu" aria-label="Roles" className={subWrapClass}>
+            <div className={subPanelClass}>
+              <p className="px-3 pb-1 pt-1.5 text-[11px] font-semibold text-gray-500">
+                Currently {ROLE_META[athlete.role].label.toLowerCase()}
+              </p>
+              {assignableRoles.map((r) => {
+                const m = ROLE_META[r];
+                const current = r === athlete.role;
+                const isBusy = busy === `r${r}`;
+                return (
+                  <button
+                    key={r}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={current}
+                    data-level="sub"
+                    disabled={current || busy !== null}
+                    onClick={() => changeRole(r)}
+                    className={`flex w-full items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-sm font-semibold outline-none transition disabled:cursor-default ${m.bg} ${m.text} ${m.border} ${
+                      current ? "" : m.hover
+                    }`}
+                  >
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${m.dot}`} />
+                    <span className="min-w-0 flex-1">{m.label}</span>
+                    {isBusy ? (
+                      <Spinner />
+                    ) : current ? (
+                      <span className="flex items-center gap-1 text-[11px] font-medium opacity-80">
+                        <Ico name="check" size={13} stroke={2.6} />
+                        Current
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+              {!actorIsAdmin && (
+                <p className="px-3 pb-1 pt-1.5 text-[11px] leading-relaxed text-gray-600">
+                  Only admins can promote to admin.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  return createPortal(menu, document.body);
+}
+
+// ─────────────────────────────────────────────
+// Page
+// ─────────────────────────────────────────────
+
 export default function DashboardPage() {
   const locale = useLocale();
   const router = useRouter();
   const t = useTranslations("dashboardPage");
 
-  // ─────────────────────────────────────────────
-  // Auth gate — this page is for logged-in members/coaches only.
-  // Everyone gets role="member" by default, so "logged in" is the bar.
-  // ─────────────────────────────────────────────
-
+  // Auth gate — everyone gets role="member" by default, so "logged in" is the bar.
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [recordsModalOpen, setRecordsModalOpen] = useState(false);
-  const [athleteRosterOpen, setAthleteRosterOpen] = useState(false);
+  const [recordsFor, setRecordsFor] = useState<Athlete | null>(null);
+  useBodyScrollLock(recordsFor !== null);
+
+  // Context menu + toast
+  const [menu, setMenu] = useState<{ athlete: Athlete; x: number; y: number } | null>(null);
+  const menuTriggerRef = useRef<HTMLElement | null>(null);
+  const [toast, setToast] = useState<ToastData | null>(null);
+  const notify = useCallback((kind: "success" | "error", text: string) => {
+    setToast({ id: Date.now(), kind, text });
+  }, []);
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 3800);
+    return () => clearTimeout(timer);
+  }, [toast]);
+  const closeMenu = useCallback(() => {
+    menuTriggerRef.current?.focus({ preventScroll: true });
+    menuTriggerRef.current = null;
+    setMenu(null);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -277,9 +1213,84 @@ export default function DashboardPage() {
 
   const isCoach = currentUser?.role === "coach" || currentUser?.role === "admin";
 
-  // ─── Dashboard view switching ─────────────────────────────────────
+  // ─── View switching ───────────────────────────────────────────────
   const [dashboardView, setDashboardView] = useState<DashboardView>("home");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  // ─── Training cycles state ────────────────────────────────────────
+  const [cycles, setCycles] = useState<TrainingCycle[]>([]);
+  const [cyclesLoading, setCyclesLoading] = useState(false);
+  const [selectedCycleId, setSelectedCycleId] = useState<number | null>(null);
+  const [cycleDayCount, setCycleDayCount] = useState(30);
+  const [cycleWorkouts, setCycleWorkouts] = useState<Record<number, CycleWorkout>>({});
+  const [loadingCycleWorkouts, setLoadingCycleWorkouts] = useState(false);
+  const [cycleLoadError, setCycleLoadError] = useState<string | null>(null);
+  const [cycleError, setCycleError] = useState<string | null>(null);
+  const [selectedDayNumber, setSelectedDayNumber] = useState(1);
+  const [cycleCreating, setCycleCreating] = useState(false);
+  const [cycleDraftName, setCycleDraftName] = useState("");
+  const [cycleRenaming, setCycleRenaming] = useState(false);
+  const [cycleRenameValue, setCycleRenameValue] = useState("");
+  const [confirmDeleteCycle, setConfirmDeleteCycle] = useState(false);
+
+  const sortedCycles = useMemo(() => [...cycles].sort((a, b) => b.id - a.id), [cycles]);
+  const selectedCycle = cycles.find((c) => c.id === selectedCycleId) ?? null;
+  const selectedCycleWorkout: CycleWorkout | null = cycleWorkouts[selectedDayNumber] ?? null;
+  const programmedDays = useMemo(
+    () => new Set(Object.keys(cycleWorkouts).map(Number)),
+    [cycleWorkouts]
+  );
+
+  // Load cycles once (newest first, matching the order of the pills).
+  useEffect(() => {
+    if (!currentUser) return;
+    let cancelled = false;
+    (async () => {
+      setCyclesLoading(true);
+      try {
+        const data = await fetchCycles(currentUser.role === "coach" || currentUser.role === "admin");
+        if (cancelled) return;
+        setCycles(data);
+        if (data.length > 0) {
+          const newest = [...data].sort((a, b) => b.id - a.id)[0];
+          setSelectedCycleId(newest.id);
+          setCycleDayCount(newest.day_count);
+          setSelectedDayNumber(1);
+        }
+      } catch {
+        /* the empty state covers this */
+      } finally {
+        if (!cancelled) setCyclesLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser]);
+
+  // Load the workouts of the selected cycle.
+  useEffect(() => {
+    if (!selectedCycleId) return;
+    let cancelled = false;
+    (async () => {
+      setLoadingCycleWorkouts(true);
+      setCycleLoadError(null);
+      try {
+        const data = await fetchCycleWorkouts(selectedCycleId, 1, cycleDayCount);
+        if (cancelled) return;
+        const map: Record<number, CycleWorkout> = {};
+        for (const w of data) map[w.day_number] = w;
+        setCycleWorkouts(map);
+      } catch (err) {
+        if (!cancelled) setCycleLoadError(getErrorMessage(err, "Failed to load cycle workouts"));
+      } finally {
+        if (!cancelled) setLoadingCycleWorkouts(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCycleId, cycleDayCount]);
 
   function handleLogout() {
     clearTokens();
@@ -287,85 +1298,7 @@ export default function DashboardPage() {
     router.push("/login");
   }
 
-  // ─────────────────────────────────────────────
-  // Rolling day window — starts at today, grows forward via "+30 Days"
-  // and backward via "-7 Days". Both only ever grow, so a day that was
-  // once shown never disappears from the array.
-  // ─────────────────────────────────────────────
-
-  const [dayCount, setDayCount] = useState(INITIAL_DAY_COUNT);
-  const [daysBefore, setDaysBefore] = useState(0);
-
-  const days = useMemo(
-    () => buildDaysWindow(locale, -daysBefore, daysBefore + dayCount),
-    [locale, dayCount, daysBefore]
-  );
-
-  function loadMoreDays() {
-    setDayCount((c) => Math.min(c + LOAD_MORE_COUNT, MAX_DAY_COUNT));
-  }
-
-  const canLoadMore = dayCount < MAX_DAY_COUNT;
-  const canLoadPrevious = daysBefore < MAX_DAYS_BEFORE;
-
-  // Selection is tracked by date key, not array index — indices shift
-  // every time days get prepended, which would otherwise silently swap
-  // out the selected day underneath the user.
-  const [selectedDateKey, setSelectedDateKey] = useState<string>(() =>
-    toDateKey(new Date())
-  );
-
-  useEffect(() => {
-    if (!days.some((d) => d.dateKey === selectedDateKey)) {
-      setSelectedDateKey(days[0]?.dateKey ?? selectedDateKey);
-    }
-  }, [days, selectedDateKey]);
-
-  const selectedDay =
-    days.find((d) => d.dateKey === selectedDateKey) ?? days[0];
-
-  // ─────────────────────────────────────────────
-  // Workout data — fetched from the backend for the visible range
-  // ─────────────────────────────────────────────
-
-  const [workouts, setWorkouts] = useState<Record<string, Workout>>({});
-  const [loadingWorkouts, setLoadingWorkouts] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!currentUser) return; // don't fetch until we know the visitor is allowed here
-
-    let cancelled = false;
-
-    async function load() {
-      setLoadingWorkouts(true);
-      setLoadError(null);
-      try {
-        const from = days[0].dateKey;
-        const to = days[days.length - 1].dateKey;
-        const map = await fetchWorkoutsInRange(from, to);
-        if (!cancelled) setWorkouts(map);
-      } catch (err) {
-        if (!cancelled) {
-          setLoadError(err instanceof ApiError ? err.message : "Failed to load workouts");
-        }
-      } finally {
-        if (!cancelled) setLoadingWorkouts(false);
-      }
-    }
-
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, [days, currentUser]);
-
-  const selectedWorkout = selectedDay ? workouts[selectedDay.dateKey] : undefined;
-
-  // ─────────────────────────────────────────────
-  // Edit state (draft lives separately so Cancel is free)
-  // ─────────────────────────────────────────────
-
+  // ─── Edit state (draft lives separately so Cancel is free) ────────
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState<Workout | null>(null);
   const [saving, setSaving] = useState(false);
@@ -374,20 +1307,8 @@ export default function DashboardPage() {
   const [editingSection, setEditingSection] = useState<StructuredSection | null>(null);
   const [logModalOpen, setLogModalOpen] = useState(false);
   const [logsViewerOpen, setLogsViewerOpen] = useState(false);
-
-  // ── Confirmation dialogs ──────────────────────────────────────
   const [confirmRemoveSection, setConfirmRemoveSection] = useState<string | null>(null);
   const [confirmDeleteWorkout, setConfirmDeleteWorkout] = useState(false);
-
-  function startEditing() {
-    setSaveError(null);
-    setDraft(
-      selectedWorkout
-        ? JSON.parse(JSON.stringify(selectedWorkout))
-        : { title: "", coachName: "", sections: [] }
-    );
-    setIsEditing(true);
-  }
 
   function cancelEditing() {
     setIsEditing(false);
@@ -399,103 +1320,65 @@ export default function DashboardPage() {
     setDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
   }
 
-  function updateSection(id: string, field: "label" | "content", value: string) {
-    setDraft((prev) =>
-      prev
-        ? {
-            ...prev,
-            sections: prev.sections.map((s) =>
-              s.id === id ? { ...s, [field]: value } : s
-            ),
-          }
-        : prev
-    );
-  }
-
-  function addSection() {
-    setDraft((prev) =>
-      prev
-        ? {
-            ...prev,
-            sections: [
-              ...prev.sections,
-              { id: newSectionId(), label: "New section", content: "" },
-            ],
-          }
-        : prev
-    );
-  }
-
   function addStructuredSections(sections: StructuredSection[]) {
-    setDraft((prev) =>
-      prev
-        ? {
-            ...prev,
-            sections: [...prev.sections, ...sections],
-          }
-        : prev
-    );
+    setDraft((prev) => (prev ? { ...prev, sections: [...prev.sections, ...sections] } : prev));
   }
 
   function editStructuredSection(section: StructuredSection) {
     setDraft((prev) =>
       prev
-        ? {
-            ...prev,
-            sections: prev.sections.map((s) =>
-              s.id === section.id ? section : s
-            ),
-          }
+        ? { ...prev, sections: prev.sections.map((s) => (s.id === section.id ? section : s)) }
         : prev
     );
   }
 
-  function confirmThenRemoveSection(id: string) {
-    setConfirmRemoveSection(id);
+  function moveSection(index: number, dir: -1 | 1) {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const j = index + dir;
+      if (j < 0 || j >= prev.sections.length) return prev;
+      const next = [...prev.sections];
+      [next[index], next[j]] = [next[j], next[index]];
+      return { ...prev, sections: next };
+    });
   }
 
   function executeRemoveSection() {
     if (!confirmRemoveSection) return;
     setDraft((prev) =>
-      prev
-        ? { ...prev, sections: prev.sections.filter((s) => s.id !== confirmRemoveSection) }
-        : prev
+      prev ? { ...prev, sections: prev.sections.filter((s) => s.id !== confirmRemoveSection) } : prev
     );
     setConfirmRemoveSection(null);
   }
 
-  function removeSection(id: string) {
-    setDraft((prev) =>
-      prev
-        ? { ...prev, sections: prev.sections.filter((s) => s.id !== id) }
-        : prev
+  function startCycleEditing() {
+    setSaveError(null);
+    setDraft(
+      selectedCycleWorkout
+        ? {
+            title: selectedCycleWorkout.title,
+            coachName: selectedCycleWorkout.coach_name ?? undefined,
+            sections: JSON.parse(JSON.stringify(selectedCycleWorkout.sections)),
+          }
+        : { title: "", coachName: undefined, sections: [] }
     );
+    setIsEditing(true);
   }
 
-  async function saveDraft() {
-    if (!draft || !selectedDay) return;
-
-    const dateKey = selectedDay.dateKey;
-    const cleaned: Workout = {
-      ...draft,
-      title: draft.title.trim() || "Untitled workout",
-      sections: draft.sections.filter(
-        (s) => s.label.trim() || s.content.trim()
-      ),
-    };
-
+  async function saveCycleDraft() {
+    if (!draft || !selectedCycleId) return;
     setSaving(true);
     setSaveError(null);
-
     try {
-      await persistWorkout(dateKey, cleaned);
-      setWorkouts((prev) => ({ ...prev, [dateKey]: cleaned }));
+      const saved = await persistCycleWorkout(selectedCycleId, selectedDayNumber, {
+        ...draft,
+        title: draft.title.trim() || "Untitled workout",
+      });
+      setCycleWorkouts((prev) => ({ ...prev, [saved.day_number]: saved }));
       setIsEditing(false);
       setDraft(null);
     } catch (err) {
-      setSaveError(
-        err instanceof ApiError ? err.message : "Failed to save workout. Please try again."
-      );
+      setSaveError(getErrorMessage(err, "Failed to save workout"));
     } finally {
       setSaving(false);
     }
@@ -503,270 +1386,270 @@ export default function DashboardPage() {
 
   async function deleteWorkout() {
     setConfirmDeleteWorkout(false);
-    if (!selectedDay) return;
-    const dateKey = selectedDay.dateKey;
+    if (!selectedCycleId) return;
     setSaving(true);
     setSaveError(null);
-
     try {
-      await deleteWorkoutRemote(dateKey);
-      setWorkouts((prev) => {
+      await deleteCycleWorkoutRemote(selectedCycleId, selectedDayNumber);
+      setCycleWorkouts((prev) => {
         const next = { ...prev };
-        delete next[dateKey];
+        delete next[selectedDayNumber];
         return next;
       });
       setIsEditing(false);
       setDraft(null);
     } catch (err) {
-      setSaveError(
-        err instanceof ApiError ? err.message : "Failed to delete workout. Please try again."
-      );
+      setSaveError(getErrorMessage(err, "Failed to delete workout. Please try again."));
     } finally {
       setSaving(false);
     }
   }
 
-  // ─────────────────────────────────────────────
-  // Date drag / momentum
-  // ─────────────────────────────────────────────
-
-  const dateScrollRef = useRef<HTMLDivElement | null>(null);
-  // Holds the scroll container's scrollWidth captured right before we
-  // prepend days for "-7 Days", so the effect below can shift scrollLeft
-  // by exactly the added width — otherwise prepending content shoves the
-  // currently-visible days to the right and the view visibly jumps.
-  const prevScrollWidthRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const el = dateScrollRef.current;
-    if (el && prevScrollWidthRef.current !== null) {
-      const delta = el.scrollWidth - prevScrollWidthRef.current;
-      if (delta > 0) {
-        el.scrollLeft += delta;
-      }
-      prevScrollWidthRef.current = null;
-    }
-  }, [daysBefore]);
-
-  function loadPreviousWeek() {
-    const el = dateScrollRef.current;
-    if (el) {
-      prevScrollWidthRef.current = el.scrollWidth;
-    }
-    setDaysBefore((b) => Math.min(b + LOAD_PREV_COUNT, MAX_DAYS_BEFORE));
+  // ─── Cycle actions ────────────────────────────────────────────────
+  function handleSelectCycle(cycle: TrainingCycle) {
+    if (cycle.id === selectedCycleId) return;
+    setSelectedCycleId(cycle.id);
+    setCycleDayCount(cycle.day_count);
+    setSelectedDayNumber(1);
+    setCycleWorkouts({});
+    setCycleRenaming(false);
+    setCycleError(null);
+    cancelEditing();
   }
 
-  const isDraggingRef = useRef(false);
-  const dragStartXRef = useRef(0);
-  const dragStartScrollRef = useRef(0);
-  const velocityRef = useRef(0);
-  const pointerSamplesRef = useRef<{ x: number; t: number }[]>([]);
-  const momentumFrameRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (momentumFrameRef.current !== null) {
-        cancelAnimationFrame(momentumFrameRef.current);
-      }
-    };
-  }, []);
-
-  function stopMomentum() {
-    if (momentumFrameRef.current !== null) {
-      cancelAnimationFrame(momentumFrameRef.current);
-      momentumFrameRef.current = null;
-    }
-    velocityRef.current = 0;
+  function handleSelectDay(day: number) {
+    if (day === selectedDayNumber) return;
+    setSelectedDayNumber(day);
+    cancelEditing();
   }
 
-  function startMomentum(el: HTMLDivElement) {
-    const FRICTION = 0.95;
-    const MIN_VELOCITY = 0.02;
-
-    function step() {
-      velocityRef.current *= FRICTION;
-
-      if (Math.abs(velocityRef.current) < MIN_VELOCITY) {
-        momentumFrameRef.current = null;
-        return;
-      }
-
-      el.scrollLeft += velocityRef.current * 16;
-
-      const maxScroll = el.scrollWidth - el.clientWidth;
-
-      if (el.scrollLeft <= 0) {
-        el.scrollLeft = 0;
-        velocityRef.current = 0;
-        momentumFrameRef.current = null;
-        return;
-      }
-
-      if (el.scrollLeft >= maxScroll) {
-        el.scrollLeft = maxScroll;
-        velocityRef.current = 0;
-        momentumFrameRef.current = null;
-        return;
-      }
-
-      momentumFrameRef.current = requestAnimationFrame(step);
+  async function handleCreateCycle() {
+    const name = cycleDraftName.trim();
+    if (!name) return;
+    setCycleError(null);
+    try {
+      const created = await createCycle(name);
+      setCycles((prev) => [created, ...prev]);
+      setSelectedCycleId(created.id);
+      setCycleDayCount(created.day_count);
+      setSelectedDayNumber(1);
+      setCycleWorkouts({});
+      setCycleDraftName("");
+      setCycleCreating(false);
+      cancelEditing();
+    } catch (err) {
+      setCycleError(getErrorMessage(err, "Could not create the cycle."));
     }
-
-    momentumFrameRef.current = requestAnimationFrame(step);
   }
 
-  function handleDatePointerDown(e: React.PointerEvent<HTMLDivElement>) {
-    stopMomentum();
-
-    const el = e.currentTarget;
-
-    isDraggingRef.current = true;
-    dragStartXRef.current = e.clientX;
-    dragStartScrollRef.current = el.scrollLeft;
-    pointerSamplesRef.current = [{ x: e.clientX, t: performance.now() }];
-
-    el.setPointerCapture(e.pointerId);
+  async function handleRenameCycle() {
+    const name = cycleRenameValue.trim();
+    if (!selectedCycle || !name) return;
+    setCycleError(null);
+    try {
+      const updated = await updateCycle(selectedCycle.id, { name });
+      setCycles((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setCycleRenaming(false);
+    } catch (err) {
+      setCycleError(getErrorMessage(err, "Could not rename the cycle."));
+    }
   }
 
-  function handleDatePointerMove(e: React.PointerEvent<HTMLDivElement>) {
-    if (!isDraggingRef.current) return;
-
-    const el = e.currentTarget;
-    const distance = e.clientX - dragStartXRef.current;
-
-    el.scrollLeft = dragStartScrollRef.current - distance;
-
-    const now = performance.now();
-    pointerSamplesRef.current.push({ x: e.clientX, t: now });
-    pointerSamplesRef.current = pointerSamplesRef.current.filter(
-      (sample) => now - sample.t < 100
-    );
-  }
-
-  function handleDatePointerUp(e: React.PointerEvent<HTMLDivElement>) {
-    if (!isDraggingRef.current) return;
-
-    isDraggingRef.current = false;
-
-    const el = e.currentTarget;
-
-    if (el.hasPointerCapture(e.pointerId)) {
-      el.releasePointerCapture(e.pointerId);
-    }
-
-    const totalDistance = Math.abs(e.clientX - dragStartXRef.current);
-    const TAP_THRESHOLD = 6;
-
-    if (totalDistance < TAP_THRESHOLD) {
-      const realTarget = document.elementFromPoint(e.clientX, e.clientY);
-      const loadMoreEl = realTarget?.closest<HTMLElement>("[data-load-more]");
-      const loadPrevEl = realTarget?.closest<HTMLElement>("[data-load-prev]");
-      const dayButton = realTarget?.closest<HTMLElement>("[data-day-key]");
-
-      if (loadMoreEl && canLoadMore) {
-        loadMoreDays();
-      } else if (loadPrevEl && canLoadPrevious) {
-        loadPreviousWeek();
-      } else if (dayButton) {
-        const key = dayButton.dataset.dayKey;
-
-        if (key) {
-          setSelectedDateKey(key);
-          setIsEditing(false);
-          setDraft(null);
-        }
-      }
-    }
-
-    const samples = pointerSamplesRef.current;
-
-    if (samples.length >= 2) {
-      const first = samples[0];
-      const last = samples[samples.length - 1];
-      const dt = last.t - first.t;
-
-      if (dt > 0) {
-        const dx = last.x - first.x;
-        velocityRef.current = -dx / dt;
+  async function handleDeleteCycle() {
+    setConfirmDeleteCycle(false);
+    if (!selectedCycle) return;
+    const id = selectedCycle.id;
+    setCycleError(null);
+    try {
+      await deleteCycle(id);
+      const remaining = cycles.filter((c) => c.id !== id);
+      setCycles(remaining);
+      if (remaining.length > 0) {
+        const next = [...remaining].sort((a, b) => b.id - a.id)[0];
+        setSelectedCycleId(next.id);
+        setCycleDayCount(next.day_count);
       } else {
-        velocityRef.current = 0;
+        setSelectedCycleId(null);
+        setCycleDayCount(30);
       }
-    } else {
-      velocityRef.current = 0;
-    }
-
-    if (Math.abs(velocityRef.current) > 0) {
-      startMomentum(el);
+      setSelectedDayNumber(1);
+      setCycleWorkouts({});
+      cancelEditing();
+    } catch (err) {
+      setCycleError(getErrorMessage(err, "Could not delete the cycle."));
     }
   }
 
-  // ─── Sidebar ──────────────────────────────────────────────────────
-  const navItems: { id: DashboardView; icon: React.ReactNode; label: string }[] = [
-    { id: "home", icon: <IconHomeSVG />, label: "Home" },
-    { id: "athletes", icon: <IconAthletesSVG />, label: "Athletes" },
-    { id: "training-cycles", icon: <IconCyclesSVG />, label: "Training Cycles" },
+  async function handleAddDays() {
+    if (!selectedCycle) return;
+    setCycleError(null);
+    try {
+      const updated = await updateCycle(selectedCycle.id, {
+        day_count: selectedCycle.day_count + ADD_DAYS_STEP,
+      });
+      setCycleDayCount(updated.day_count);
+      setCycles((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    } catch (err) {
+      setCycleError(getErrorMessage(err, "Could not add days."));
+    }
+  }
+
+  // ─── Athletes view ────────────────────────────────────────────────
+  const [athleteQuery, setAthleteQuery] = useState("");
+  const [roleFilter, setRoleFilter] = useState<Role | "all">("all");
+  const [athletes, setAthletes] = useState<Athlete[]>([]);
+  const [athletesLoading, setAthletesLoading] = useState(false);
+  const [athletesLoaded, setAthletesLoaded] = useState(false);
+  const [athletesError, setAthletesError] = useState<string | null>(null);
+  const [athletesRefresh, setAthletesRefresh] = useState(0);
+
+  useEffect(() => {
+    if (dashboardView !== "athletes" || !isCoach) return;
+    let cancelled = false;
+    setAthletesLoading(true);
+    setAthletesError(null);
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams();
+      if (athleteQuery.trim()) params.set("q", athleteQuery.trim());
+      if (roleFilter !== "all") params.set("role", roleFilter);
+      const qs = params.toString();
+      api
+        .get<Athlete[]>(`/users${qs ? `?${qs}` : ""}`)
+        .then((res) => {
+          if (cancelled) return;
+          setAthletes(res);
+          setAthletesLoaded(true);
+        })
+        .catch((err) => {
+          if (!cancelled)
+            setAthletesError(err instanceof ApiError ? err.message : "Failed to load athletes");
+        })
+        .finally(() => {
+          if (!cancelled) setAthletesLoading(false);
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [dashboardView, athleteQuery, roleFilter, athletesRefresh, isCoach]);
+
+  // Which role chip looks active: the explicit chip, or the keyword typed in the search box.
+  const activeRoleChip: Role | "all" = roleFilter !== "all" ? roleFilter : (keywordRole(athleteQuery) ?? "all");
+
+  function selectRoleChip(value: Role | "all") {
+    setRoleFilter(value);
+    if (value === "all") setAthleteQuery((q) => stripRoleKeywords(q));
+  }
+
+  function handleRoleChanged(id: number, role: Role) {
+    setAthletes((prev) => prev.map((a) => (a.id === id ? { ...a, role } : a)));
+    setAthletesRefresh((k) => k + 1); // re-run the search so filters stay correct
+  }
+
+  function handleRowContextMenu(e: React.MouseEvent<HTMLDivElement>, athlete: Athlete) {
+    if (!isCoach) return;
+    e.preventDefault();
+    let x = e.clientX;
+    let y = e.clientY;
+    if (x === 0 && y === 0) {
+      // opened with the keyboard (context-menu key / Shift+F10)
+      const r = e.currentTarget.getBoundingClientRect();
+      x = r.left + 28;
+      y = r.top + r.height / 2;
+    }
+    menuTriggerRef.current = null;
+    setMenu({ athlete, x, y });
+  }
+
+  function handleMenuButton(e: React.MouseEvent<HTMLButtonElement>, athlete: Athlete) {
+    e.stopPropagation();
+    if (menu?.athlete.id === athlete.id) {
+      closeMenu();
+      return;
+    }
+    const r = e.currentTarget.getBoundingClientRect();
+    menuTriggerRef.current = e.currentTarget;
+    setMenu({ athlete, x: Math.max(8, r.right - MENU_W), y: r.bottom + 6 });
+  }
+
+  function initialsOf(a: { full_name?: string | null; username?: string | null }) {
+    const source = (a.full_name?.trim() || a.username || "").trim();
+    return source.slice(0, 2).toUpperCase();
+  }
+
+  // ─── Nav ──────────────────────────────────────────────────────────
+  const navItems: { id: DashboardView; icon: IconName; label: string }[] = [
+    { id: "home", icon: "home", label: "Home" },
+    { id: "training-cycles", icon: "cycles", label: "Training cycles" },
+    ...(isCoach ? [{ id: "athletes" as const, icon: "athletes" as const, label: "Athletes" }] : []),
   ];
+  const viewTitle = navItems.find((n) => n.id === dashboardView)?.label ?? "Dashboard";
+
+  function goTo(view: DashboardView) {
+    setMenu(null);
+    setDashboardView(view);
+    setSidebarOpen(false);
+  }
 
   function renderSidebar() {
     if (!currentUser) return null;
     return (
-      <div className="sidebar-wrap">
-        {/* Mobile overlay */}
+      <div className="shrink-0">
         {sidebarOpen && (
-          <div
-            onClick={() => setSidebarOpen(false)}
-            className="fixed inset-0 z-40 bg-black/60 lg:hidden"
-          />
+          <div onClick={() => setSidebarOpen(false)} className="fixed inset-0 z-40 bg-black/60 lg:hidden" />
         )}
         <aside
-          className={`fixed left-0 top-20 z-50 h-[calc(100vh-5rem)] w-64 shrink-0 border-r border-white/5 bg-gray-950/95 transition-transform duration-300 lg:sticky lg:top-20 lg:z-auto ${
+          className={`fixed left-0 top-20 z-50 h-[calc(100vh-5rem)] w-64 border-r border-white/5 bg-gray-950 transition-transform duration-300 lg:sticky lg:z-auto lg:bg-gray-950/95 ${
             sidebarOpen ? "translate-x-0" : "-translate-x-full"
           } lg:translate-x-0`}
         >
-          <div className="flex flex-col h-full overflow-y-auto">
-            {/* Brand */}
-            <div className="border-b border-white/5 px-5 py-5">
-              <p className="text-[11px] font-semibold uppercase tracking-[.25em] text-[#B4E3BD]">
-                FD CrossFit
-              </p>
-              <p className="mt-1 truncate text-xs text-gray-500">{currentUser.username}</p>
+          <div className="flex h-full flex-col overflow-y-auto">
+            <div className="flex items-center gap-3 border-b border-white/5 px-5 py-5">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#B4E3BD]/15 text-sm font-bold text-[#B4E3BD]">
+                {initialsOf(currentUser)}
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold text-white">
+                  {currentUser.full_name || currentUser.username}
+                </p>
+                <p className="text-xs capitalize text-gray-500">{currentUser.role}</p>
+              </div>
             </div>
 
-            {/* Nav items */}
-            <nav className="flex-1 px-4 py-5 space-y-1.5">
-              {navItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setDashboardView(item.id);
-                    setSidebarOpen(false);
-                  }}
-                  className={`flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm font-semibold transition-all duration-200 ${
-                    dashboardView === item.id
-                      ? "bg-[#B4E3BD]/10 text-[#B4E3BD]"
-                      : "text-gray-400 hover:text-white hover:bg-white/5"
-                  }`}
-                >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center">
-                    {item.icon}
-                  </span>
-                  <span>{item.label}</span>
-                </button>
-              ))}
+            <nav className="flex-1 space-y-1 px-3 py-4">
+              {navItems.map((item) => {
+                const active = dashboardView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => goTo(item.id)}
+                    aria-current={active ? "page" : undefined}
+                    className={`relative flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-sm font-semibold transition-colors ${
+                      active
+                        ? "bg-[#B4E3BD]/10 text-[#B4E3BD]"
+                        : "text-gray-400 hover:bg-white/5 hover:text-white"
+                    }`}
+                  >
+                    {active && (
+                      <span className="absolute inset-y-2 start-0 w-1 rounded-full bg-[#B4E3BD]" />
+                    )}
+                    <Ico name={item.icon} size={19} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
             </nav>
 
-            {/* Logout */}
-            <div className="border-t border-white/5 px-4 py-4">
+            <div className="border-t border-white/5 px-3 py-4">
               <button
                 type="button"
                 onClick={handleLogout}
-                className="flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-left text-sm font-semibold text-gray-500 transition-all duration-200 hover:bg-red-950/20 hover:text-red-400"
+                className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-sm font-semibold text-gray-500 transition-colors hover:bg-red-950/20 hover:text-red-400"
               >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center text-gray-500">
-                  <IconLogoutSVG />
-                </span>
-                <span>Logout</span>
+                <Ico name="logout" size={19} />
+                <span>Log out</span>
               </button>
             </div>
           </div>
@@ -775,71 +1658,63 @@ export default function DashboardPage() {
     );
   }
 
-  // ─── Home View ────────────────────────────────────────────────────
+  // ─── Home ─────────────────────────────────────────────────────────
   function renderHomeView() {
     if (!currentUser) return null;
-    const now = new Date();
-    const hour = now.getHours();
+    const hour = new Date().getHours();
     const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
     const memberSince = currentUser.created_at
-      ? new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" }).format(new Date(currentUser.created_at))
+      ? new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" }).format(
+          new Date(currentUser.created_at)
+        )
       : "—";
+    const newestCycle = sortedCycles[0] ?? null;
+
     return (
-      <div className="px-8 py-12 sm:py-16">
-        <div className="mx-auto max-w-2xl">
-          {/* Greeting card */}
-          <div className="flex flex-col items-center text-center">
-            <div className="mb-6 flex items-center justify-center w-18 h-18 rounded-full bg-[#B4E3BD]/15 shadow-lg shadow-[#B4E3BD]/5">
-              <IconHomeSVG size={32} className="text-[#B4E3BD]" />
-            </div>
-            <h1 className="text-3xl font-bold tracking-tight text-white sm:text-4xl">
-              {greeting}, {currentUser.username}
+      <div className="px-5 py-8 sm:px-8 sm:py-12">
+        <div className="mx-auto max-w-3xl">
+          <div className="relative overflow-hidden rounded-3xl border border-[#B4E3BD]/20 bg-gradient-to-br from-[#16201a] via-gray-900 to-gray-950 p-7 sm:p-10">
+            <div
+              aria-hidden
+              className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-[#B4E3BD]/10 blur-3xl"
+            />
+            <p className="text-sm font-semibold text-[#B4E3BD]">{greeting}</p>
+            <h1 className="mt-2 text-3xl font-black tracking-tight text-white sm:text-4xl">
+              {currentUser.full_name || currentUser.username}
             </h1>
-            <p className="mt-4 max-w-lg text-lg leading-relaxed text-gray-400">
-              Welcome to your FD CrossFit dashboard. Here you can view your training cycles,
-              track your progress, and manage your profile.
+            <p className="mt-3 max-w-md text-base leading-relaxed text-gray-400">
+              {newestCycle
+                ? `Your latest cycle is “${newestCycle.name}”. Pick up where you left off.`
+                : "Your training cycles will show up here once your coach assigns one to you."}
             </p>
-          </div>
-
-          {/* Stats cards */}
-          <div className="mt-14 grid grid-cols-2 gap-6">
-            <div className="rounded-2xl border border-gray-800 bg-gray-900/60 p-6 text-center backdrop-blur-sm">
-              <p className="text-[11px] font-semibold uppercase tracking-[.25em] text-[#B4E3BD]">Role</p>
-              <p className="mt-3 text-2xl font-bold capitalize text-white">{currentUser.role}</p>
-            </div>
-            <div className="rounded-2xl border border-gray-800 bg-gray-900/60 p-6 text-center backdrop-blur-sm">
-              <p className="text-[11px] font-semibold uppercase tracking-[.25em] text-[#B4E3BD]">Member Since</p>
-              <p className="mt-3 text-sm font-semibold text-white">{memberSince}</p>
-            </div>
-          </div>
-
-          {/* Quick actions */}
-          <div className="mt-12">
-            <h2 className="mb-6 text-xs font-semibold uppercase tracking-[.25em] text-gray-500">
-              Quick Actions
-            </h2>
-            <div className="grid grid-cols-2 gap-5">
-              <button
-                type="button"
-                onClick={() => setDashboardView("training-cycles")}
-                className="rounded-2xl border border-gray-800 bg-gray-900/40 px-5 py-5 text-left transition-all duration-200 hover:border-[#B4E3BD]/30 hover:bg-gray-900/60"
-              >
-                <IconCyclesSVG className="mb-2 text-[#B4E3BD]" size={24} />
-                <p className="text-sm font-semibold text-white">View Training Cycles</p>
-                <p className="text-xs text-gray-500">Check today&apos;s workout</p>
-              </button>
+            <div className="mt-6 flex flex-wrap gap-3">
+              <PrimaryButton onClick={() => goTo("training-cycles")}>
+                <Ico name="cycles" size={16} />
+                Open training cycles
+              </PrimaryButton>
               <button
                 type="button"
                 onClick={() => setRecordsModalOpen(true)}
-                className="rounded-2xl border border-gray-800 bg-gray-900/40 px-5 py-5 text-left transition-all duration-200 hover:border-[#B4E3BD]/30 hover:bg-gray-900/60"
+                className="inline-flex items-center gap-1.5 rounded-full border border-gray-700 px-5 py-2.5 text-sm font-semibold text-gray-200 transition hover:border-[#B4E3BD]/60 hover:text-[#B4E3BD]"
               >
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="mb-2 text-[#B4E3BD]">
-                  <path d="M5 6l3-3 3 3-3M9 6h6M16 6l3-3 3 3-3" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M5 12l14 8" strokeLinecap="round" />
-                </svg>
-                <p className="text-sm font-semibold text-white">My Records</p>
-                <p className="text-xs text-gray-500">Update your personal bests</p>
+                <Ico name="trophy" size={16} />
+                My records
               </button>
+            </div>
+          </div>
+
+          <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="rounded-2xl border border-gray-800 bg-gray-900/60 p-5">
+              <p className="text-xs font-medium text-gray-500">Role</p>
+              <p className="mt-2 text-xl font-bold capitalize text-white">{currentUser.role}</p>
+            </div>
+            <div className="rounded-2xl border border-gray-800 bg-gray-900/60 p-5">
+              <p className="text-xs font-medium text-gray-500">Training cycles</p>
+              <p className="mt-2 text-xl font-bold text-white">{cycles.length}</p>
+            </div>
+            <div className="rounded-2xl border border-gray-800 bg-gray-900/60 p-5">
+              <p className="text-xs font-medium text-gray-500">Member since</p>
+              <p className="mt-2 text-sm font-semibold text-white">{memberSince}</p>
             </div>
           </div>
         </div>
@@ -847,275 +1722,647 @@ export default function DashboardPage() {
     );
   }
 
-  // ─── Athletes View state & fetch ──────────────────────────────────
-  const [athleteQuery, setAthleteQuery] = useState("");
-  const [athletes, setAthletes] = useState<any[]>([]);
-  const [athletesLoading, setAthletesLoading] = useState(false);
-  const [athletesError, setAthletesError] = useState<string | null>(null);
-  let athletesFetchCancelled = false;
-
-  useEffect(() => {
-    if (dashboardView !== "athletes" || !isCoach) return;
-    athletesFetchCancelled = false;
-    setAthletesLoading(true);
-    setAthletesError(null);
-    const timer = setTimeout(() => {
-      const params = athleteQuery.trim() ? `?q=${encodeURIComponent(athleteQuery.trim())}` : "";
-      api.get<any[]>(`/users${params}`)
-        .then((res) => { if (athletesFetchCancelled) return; setAthletes(res); })
-        .catch((err) => { if (athletesFetchCancelled) return; setAthletesError(err instanceof ApiError ? err.message : "Failed to load athletes"); })
-        .finally(() => { if (athletesFetchCancelled) return; setAthletesLoading(false); });
-    }, 300);
-    return () => { athletesFetchCancelled = true; clearTimeout(timer); };
-  }, [dashboardView, athleteQuery, isCoach]);
-
-  function athleteInitials(a: any) {
-    const source = (a.full_name?.trim() || a.username || "").trim();
-    return source.slice(0, 2).toUpperCase();
-  }
-
+  // ─── Athletes ─────────────────────────────────────────────────────
   function renderAthletesView() {
+    const chips: { value: Role | "all"; label: string; active: string }[] = [
+      { value: "all", label: "All", active: "border-[#B4E3BD] bg-[#B4E3BD] text-black" },
+      { value: "member", label: "Members", active: "border-emerald-400/60 bg-emerald-500/15 text-emerald-300" },
+      { value: "coach", label: "Coaches", active: "border-amber-400/60 bg-amber-400/15 text-amber-300" },
+      { value: "admin", label: "Admins", active: "border-red-400/60 bg-red-500/15 text-red-400" },
+    ];
+    const hasFilter = activeRoleChip !== "all" || athleteQuery.trim() !== "";
+    const firstLoad = athletesLoading && !athletesLoaded;
+
     return (
-      <div className="px-8 py-8 sm:py-10">
-        <div className="mx-auto max-w-4xl">
+      <div className="px-5 py-8 sm:px-8 sm:py-10">
+        <div className="mx-auto max-w-3xl">
           {!isCoach ? (
-            <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-gray-800 bg-gray-900/30 px-6 py-16 text-center">
-              <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="mx-auto mb-5 text-gray-600">
-                <circle cx="8" cy="6" r="4" /><path d="M8 10v6M6 11v-2M10 11v-2M8 16v4" /><circle cx="17" cy="6" r="4" /><path d="M17 10v6M15 11v-2M19 11v-2M17 16v4" />
-              </svg>
-              <p className="text-base font-semibold text-gray-400">Coach Access Only</p>
-              <p className="mt-1 text-sm text-gray-600">Only coaches and admins can browse the athlete roster.</p>
+            <div className="rounded-3xl border border-dashed border-gray-800 bg-gray-900/30 px-6 py-16 text-center">
+              <p className="text-base font-semibold text-gray-300">Coaches and admins only</p>
+              <p className="mt-1 text-sm text-gray-600">You don&apos;t have access to the athlete roster.</p>
             </div>
           ) : (
-            <div className="w-full">
-              <div className="mb-8">
-                <div className="mb-5">
-                  <h2 className="text-2xl font-bold tracking-tight text-white">Athletes</h2>
-                  <p className="mt-1 text-sm text-gray-400">Browse, search, and manage all registered athletes.</p>
-                </div>
-                <div className="relative">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
-                    className="pointer-events-none absolute start-4 top-1/2 -translate-y-1/2 text-gray-600">
-                    <circle cx="12" cy="12" r="7" /><line x1="9" y1="7" x2="17" y2="9" strokeWidth="1.5" /><line x1="9" y1="17" x2="17" y2="15" strokeWidth="1.5" />
-                  </svg>
-                  <input type="text" value={athleteQuery} onChange={(e) => setAthleteQuery(e.target.value)}
-                    placeholder="Search by username, email, or phone number..."
-                    className="w-full rounded-xl border border-gray-800 bg-gray-950 ps-10 pe-10 px-4 py-3 text-sm text-white outline-none placeholder:text-gray-600 transition-all focus:border-[#B4E3BD] focus:shadow-[0_0_0_1px_rgba(180,227,189,0.3)]" />
-                  {athleteQuery && (
-                    <button type="button" onClick={() => setAthleteQuery("")} aria-label="Clear search"
-                      className="absolute inset-y-0 end-3 flex items-center text-gray-500/50 transition hover:text-gray-300">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                        <path d="M18 6 6 18M6 6l12 12" />
-                      </svg>
-                    </button>
-                  )}
-                </div>
+            <>
+              <header className="mb-6">
+                <h1 className="text-2xl font-black tracking-tight sm:text-3xl">Athletes</h1>
+                <p className="mt-1 text-sm text-gray-400">
+                  Right-click an athlete (or tap <span className="text-gray-300">⋯</span>) to add a cycle or change
+                  their role.
+                </p>
+              </header>
+
+              <div className="relative mb-3">
+                <Ico
+                  name="search"
+                  size={16}
+                  className="pointer-events-none absolute start-4 top-1/2 -translate-y-1/2 text-gray-600"
+                />
+                <input
+                  type="text"
+                  value={athleteQuery}
+                  onChange={(e) => setAthleteQuery(e.target.value)}
+                  placeholder="Search by name, email, phone — or type coach / admin"
+                  aria-label="Search athletes"
+                  className="w-full rounded-2xl border border-gray-800 bg-gray-900/60 py-3 ps-11 pe-10 text-sm text-white outline-none transition placeholder:text-gray-600 focus:border-[#B4E3BD]"
+                />
+                {athleteQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setAthleteQuery("")}
+                    aria-label="Clear search"
+                    className="absolute inset-y-0 end-3 flex items-center text-gray-500 transition hover:text-gray-200"
+                  >
+                    <Ico name="x" size={14} />
+                  </button>
+                )}
               </div>
 
-              <div className="max-h-[55vh] space-y-2.5 overflow-y-auto coach-scroll">
-                {athletesLoading && (
-                  <div className="flex items-center justify-center rounded-2xl border border-gray-800 bg-gray-900/40 px-6 py-12 text-center">
-                    <div className="h-5 w-5 animate-spin rounded-full border-2 border-[#B4E3BD] border-t-transparent" />
-                    <p className="ms-2 text-sm text-gray-500">Loading athletes...</p>
+              <div className="mb-5 flex flex-wrap items-center gap-2" role="group" aria-label="Filter by role">
+                {chips.map((c) => {
+                  const on = activeRoleChip === c.value;
+                  return (
+                    <button
+                      key={c.value}
+                      type="button"
+                      onClick={() => selectRoleChip(c.value)}
+                      aria-pressed={on}
+                      className={`rounded-full border px-4 py-1.5 text-xs font-semibold transition ${
+                        on ? c.active : "border-gray-800 bg-gray-900/60 text-gray-400 hover:border-gray-600 hover:text-white"
+                      }`}
+                    >
+                      {c.label}
+                    </button>
+                  );
+                })}
+                {athletesLoading && athletesLoaded && <Spinner className="ms-1 text-gray-500" />}
+              </div>
+
+              <div className="space-y-2.5">
+                {firstLoad && (
+                  <div className="flex items-center justify-center gap-2 rounded-2xl border border-gray-800 bg-gray-900/40 px-6 py-12 text-sm text-gray-500">
+                    <Spinner className="text-[#B4E3BD]" />
+                    Loading athletes…
                   </div>
                 )}
-                {!athletesLoading && athletesError && (
+                {!firstLoad && athletesError && (
                   <div className="rounded-2xl border border-red-900/50 bg-red-950/20 px-6 py-8 text-center">
                     <p className="text-sm text-red-400">{athletesError}</p>
+                    <button
+                      type="button"
+                      onClick={() => setAthletesRefresh((k) => k + 1)}
+                      className="mt-3 text-xs font-semibold text-gray-300 underline underline-offset-4 hover:text-white"
+                    >
+                      Try again
+                    </button>
                   </div>
                 )}
-                {!athletesLoading && !athletesError && athletes.length === 0 && (
-                  <div className="rounded-2xl border border-dashed border-gray-800 bg-gray-900/30 px-6 py-14 text-center">
-                    <p className="text-sm text-gray-400">{athleteQuery.trim() ? "No athletes match your search." : "No athletes registered yet."}</p>
+                {!firstLoad && !athletesError && athletes.length === 0 && (
+                  <div className="rounded-2xl border border-dashed border-gray-800 bg-gray-900/30 px-6 py-14 text-center text-sm text-gray-400">
+                    {hasFilter
+                      ? "No athletes match your search. Try a shorter name or clear the filter."
+                      : "No athletes have registered yet."}
                   </div>
                 )}
-                {!athletesLoading && !athletesError && athletes.map((a) => (
-                  <div key={a.id} className="flex items-center gap-3.5 rounded-2xl border border-gray-800 bg-gray-900/60 px-4 py-3.5 transition-all duration-200 hover:border-[#B4E3BD]/40 hover:bg-gray-900/80">
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#B4E3BD]/15 text-sm font-bold text-[#B4E3BD] shadow-sm">{athleteInitials(a)}</span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-semibold text-white">{a.full_name || a.username}</span>
-                      <span className="block truncate text-xs text-gray-500">@{a.username}{a.email ? " · " + a.email : ""}{a.phone ? " · " + a.phone : ""}</span>
-                    </span>
-                    <span className="shrink-0 rounded-full border border-gray-800 px-3 py-0.5 text-[11px] font-medium capitalize text-gray-400">{a.role}</span>
+
+                {!firstLoad && !athletesError && athletes.length > 0 && (
+                  <div className={`space-y-2.5 transition-opacity ${athletesLoading ? "opacity-60" : "opacity-100"}`}>
+                    {athletes.map((a) => {
+                      const open = menu?.athlete.id === a.id;
+                      const isSelf = currentUser?.id === a.id;
+                      return (
+                        <div
+                          key={a.id}
+                          onContextMenu={(e) => handleRowContextMenu(e, a)}
+                          className={`group flex items-center rounded-2xl border transition ${
+                            open
+                              ? "border-[#B4E3BD]/60 bg-gray-900"
+                              : "border-gray-800 bg-gray-900/60 hover:border-[#B4E3BD]/40 hover:bg-gray-900"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setRecordsFor(a)}
+                            className="flex min-w-0 flex-1 items-center gap-3.5 rounded-2xl px-4 py-3.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[#B4E3BD]/50"
+                          >
+                            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#B4E3BD]/15 text-sm font-bold text-[#B4E3BD]">
+                              {initialsOf(a)}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center gap-2">
+                                <span className="truncate text-sm font-semibold text-white">
+                                  {a.full_name || a.username}
+                                </span>
+                                {isSelf && (
+                                  <span className="shrink-0 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium text-gray-300">
+                                    You
+                                  </span>
+                                )}
+                              </span>
+                              <span className="block truncate text-xs text-gray-500">
+                                @{a.username}
+                                {a.email ? ` · ${a.email}` : ""}
+                                {a.phone ? ` · ${a.phone}` : ""}
+                              </span>
+                            </span>
+                            <RoleBadge role={a.role} />
+                          </button>
+                          <button
+                            type="button"
+                            data-menu-trigger
+                            onClick={(e) => handleMenuButton(e, a)}
+                            aria-label={`Actions for ${a.full_name || a.username}`}
+                            aria-haspopup="menu"
+                            aria-expanded={open}
+                            className={`me-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full outline-none transition focus-visible:ring-2 focus-visible:ring-[#B4E3BD]/50 ${
+                              open
+                                ? "bg-[#B4E3BD]/15 text-[#B4E3BD]"
+                                : "text-gray-500 hover:bg-white/5 hover:text-white"
+                            }`}
+                          >
+                            <Ico name="more" size={18} stroke={3} />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
-                ))}
+                )}
               </div>
 
-              {!athletesLoading && !athletesError && athletes.length > 0 && (
-                <div className="mt-5 flex items-center gap-2 text-xs text-gray-600">
-                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#B4E3BD]/10 text-[11px] font-bold text-[#B4E3BD]">{athletes.length > 99 ? "99+" : athletes.length}</span>
-                  <span>{athletes.length} athlete{athletes.length !== 1 ? "s" : ""} found</span>
-                </div>
+              {!firstLoad && !athletesError && athletes.length > 0 && (
+                <p className="mt-4 text-xs text-gray-600">
+                  {athletes.length} {activeRoleChip === "all" ? "athlete" : ROLE_META[activeRoleChip].label.toLowerCase()}
+                  {athletes.length !== 1 ? "s" : ""}
+                </p>
               )}
-            </div>
+            </>
           )}
         </div>
       </div>
     );
   }
 
-  // ─── Training Cycles View ─────────────────────────────────────────
-  function renderTrainingCyclesView() {
+  // ─── Training cycles ──────────────────────────────────────────────
+  function renderWorkoutArea() {
+    if (!selectedCycle) return null;
+
+    const header = (
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => handleSelectDay(Math.max(1, selectedDayNumber - 1))}
+            disabled={selectedDayNumber <= 1}
+            aria-label="Previous day"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-gray-800 text-gray-300 transition hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD] disabled:opacity-30"
+          >
+            <Ico name="left" size={16} />
+          </button>
+          <div className="px-1">
+            <h2 className="text-lg font-bold leading-tight text-white">Day {selectedDayNumber}</h2>
+            <p className="text-xs text-gray-500">
+              Week {Math.floor((selectedDayNumber - 1) / DAYS_PER_WEEK) + 1} · {selectedCycle.name}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleSelectDay(Math.min(cycleDayCount, selectedDayNumber + 1))}
+            disabled={selectedDayNumber >= cycleDayCount}
+            aria-label="Next day"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-gray-800 text-gray-300 transition hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD] disabled:opacity-30"
+          >
+            <Ico name="right" size={16} />
+          </button>
+        </div>
+
+        {!isEditing && !loadingCycleWorkouts && selectedCycleWorkout && (
+          <div className="flex flex-wrap items-center gap-2">
+            <PrimaryButton onClick={() => setLogModalOpen(true)} className="!px-4 !py-1.5 !text-xs">
+              <Ico name="clipboard" size={14} />
+              Log workout
+            </PrimaryButton>
+            {isCoach && (
+              <GhostButton onClick={() => setLogsViewerOpen(true)}>Show logs</GhostButton>
+            )}
+            {isCoach && (
+              <GhostButton onClick={startCycleEditing}>
+                <Ico name="pencil" size={13} />
+                Edit
+              </GhostButton>
+            )}
+          </div>
+        )}
+      </div>
+    );
+
     return (
-      <div className="px-6 py-8 sm:px-8 sm:py-10">
-        <div className="mx-auto max-w-5xl">
-          {/* Header */}
-          <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
+      <section>
+        {header}
+
+        {loadingCycleWorkouts && (
+          <div className="flex items-center justify-center gap-2 rounded-3xl border border-gray-800 bg-gray-900/60 px-6 py-14 text-sm text-gray-400">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#B4E3BD] border-t-transparent" />
+            Loading workout…
+          </div>
+        )}
+
+        {!loadingCycleWorkouts && cycleLoadError && (
+          <div className="rounded-3xl border border-red-900/50 bg-red-950/30 px-6 py-8 text-center text-sm text-red-400">
+            {cycleLoadError}
+          </div>
+        )}
+
+        {/* Read view */}
+        {!loadingCycleWorkouts && !cycleLoadError && !isEditing && selectedCycleWorkout && (
+          <div key={`${selectedCycle.id}-${selectedDayNumber}`} className="animate-[fadeIn_0.3s_ease-out]">
+            <div className="rounded-3xl border border-gray-800 bg-gray-900/80 p-5 sm:p-7">
+              <h3 className="text-2xl font-black tracking-tight text-white">{selectedCycleWorkout.title}</h3>
+              {selectedCycleWorkout.coach_name && (
+                <p className="mt-1 text-xs text-gray-500">Programmed by {selectedCycleWorkout.coach_name}</p>
+              )}
+              <div className="mt-5 space-y-3">
+                {selectedCycleWorkout.sections.map((section) => (
+                  <SectionBlock key={section.id} section={section} />
+                ))}
+                {selectedCycleWorkout.sections.length === 0 && (
+                  <p className="text-sm text-gray-500">No details added yet.</p>
+                )}
+              </div>
+            </div>
+            <WorkoutComments workoutId={selectedCycleWorkout.id} isCoach={isCoach} />
+          </div>
+        )}
+
+        {/* Empty view */}
+        {!loadingCycleWorkouts && !cycleLoadError && !isEditing && !selectedCycleWorkout && (
+          <div className="flex flex-col items-center rounded-3xl border border-dashed border-gray-800 bg-gray-900/40 px-6 py-14 text-center">
+            <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[#B4E3BD]/10 text-[#B4E3BD]">
+              <Ico name="clipboard" size={22} />
+            </span>
+            <p className="text-sm font-semibold text-gray-200">Day {selectedDayNumber} has no workout yet</p>
+            <p className="mt-1 max-w-xs text-sm text-gray-500">
+              {isCoach
+                ? "Add a title and sections to program this day."
+                : "Your coach hasn't programmed this day. Check back soon."}
+            </p>
+            {isCoach && (
+              <PrimaryButton onClick={startCycleEditing} className="mt-5">
+                <Ico name="plus" size={15} />
+                Add workout
+              </PrimaryButton>
+            )}
+          </div>
+        )}
+
+        {/* Editor */}
+        {isEditing && draft && (
+          <div className="rounded-3xl border border-[#B4E3BD]/30 bg-gray-900/80 p-5 sm:p-7">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-gray-400">Title</label>
+                <input
+                  className={inputClasses}
+                  value={draft.title}
+                  onChange={(e) => updateDraftField("title", e.target.value)}
+                  placeholder="e.g. Strength + Metcon"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-gray-400">Coach name (optional)</label>
+                <input
+                  className={inputClasses}
+                  value={draft.coachName ?? ""}
+                  onChange={(e) => updateDraftField("coachName", e.target.value || undefined)}
+                  placeholder="Your name"
+                />
+              </div>
+            </div>
+
+            <div className="mt-6">
+              <p className="mb-3 text-xs font-semibold text-gray-400">
+                Sections{draft.sections.length > 0 ? ` (${draft.sections.length})` : ""}
+              </p>
+              {draft.sections.length === 0 && (
+                <div className="rounded-2xl border border-dashed border-gray-800 px-4 py-8 text-center text-sm text-gray-500">
+                  No sections yet. Add a warm-up, a lift or a metcon.
+                </div>
+              )}
+              <div className="space-y-2">
+                {draft.sections.map((s: any, i: number) => (
+                  <div
+                    key={s.id}
+                    className="flex items-center gap-3 rounded-2xl border border-gray-800 bg-gray-950/60 px-3 py-3 sm:px-4"
+                  >
+                    <div className="flex shrink-0 flex-col">
+                      <button
+                        type="button"
+                        onClick={() => moveSection(i, -1)}
+                        disabled={i === 0}
+                        aria-label="Move section up"
+                        className="rounded p-0.5 text-gray-500 transition hover:text-[#B4E3BD] disabled:opacity-20"
+                      >
+                        <Ico name="up" size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveSection(i, 1)}
+                        disabled={i === draft.sections.length - 1}
+                        aria-label="Move section down"
+                        className="rounded p-0.5 text-gray-500 transition hover:text-[#B4E3BD] disabled:opacity-20"
+                      >
+                        <Ico name="down" size={15} />
+                      </button>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold text-white">{s.label || "Untitled section"}</p>
+                      <p className="truncate text-xs text-gray-500">
+                        {sectionTag(s)}
+                        {s.type === "single" && s.movement_name ? ` · ${s.movement_name}` : ""}
+                      </p>
+                    </div>
+                    <GhostButton
+                      onClick={() => {
+                        setEditingSection(s);
+                        setTimeout(() => setSectionBuilderOpen(true), 10);
+                      }}
+                    >
+                      Edit
+                    </GhostButton>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRemoveSection(s.id)}
+                      aria-label="Remove section"
+                      className="rounded-full p-2 text-gray-600 transition hover:bg-red-950/30 hover:text-red-400"
+                    >
+                      <Ico name="trash" size={15} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingSection(null);
+                  setSectionBuilderOpen(true);
+                }}
+                className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-gray-700 py-3 text-sm font-semibold text-gray-400 transition hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD]"
+              >
+                <Ico name="plus" size={15} />
+                Add section
+              </button>
+            </div>
+
+            {saveError && (
+              <p className="mt-4 rounded-lg border border-red-900/50 bg-red-950/30 px-3 py-2 text-sm text-red-400">
+                {saveError}
+              </p>
+            )}
+
+            <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-gray-800 pt-5">
+              <PrimaryButton onClick={saveCycleDraft} disabled={saving}>
+                {saving ? "Saving…" : "Save workout"}
+              </PrimaryButton>
+              <button
+                type="button"
+                onClick={cancelEditing}
+                disabled={saving}
+                className="rounded-full border border-gray-800 px-5 py-2.5 text-sm font-semibold text-gray-300 transition hover:border-gray-600 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              {selectedCycleWorkout && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteWorkout(true)}
+                  disabled={saving}
+                  className="ms-auto inline-flex items-center gap-1.5 rounded-full px-4 py-2.5 text-sm font-semibold text-red-400/80 transition hover:text-red-400"
+                >
+                  <Ico name="trash" size={15} />
+                  Delete workout
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  function renderTrainingCyclesView() {
+    const programmedCount = programmedDays.size;
+    const progress = cycleDayCount > 0 ? Math.min(100, Math.round((programmedCount / cycleDayCount) * 100)) : 0;
+
+    return (
+      <div className="px-5 py-8 sm:px-8 sm:py-10">
+        <div className="mx-auto max-w-4xl">
+          <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#B4E3BD]">Training Cycles</p>
-              <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Workout Schedule</h1>
+              <h1 className="text-2xl font-black tracking-tight sm:text-3xl">Training cycles</h1>
+              <p className="mt-1 text-sm text-gray-400">Pick a cycle, then a day to see the workout.</p>
             </div>
-            <div className="flex shrink-0 gap-2">
-              <button type="button" onClick={() => setRecordsModalOpen(true)}
-                className="rounded-full border border-[#B4E3BD]/40 bg-[#B4E3BD]/10 px-4 py-2 text-xs font-semibold text-[#B4E3BD] transition-colors hover:bg-[#B4E3BD]/20">My Records</button>
-            </div>
+            <GhostButton onClick={() => setRecordsModalOpen(true)}>
+              <Ico name="trophy" size={14} />
+              My records
+            </GhostButton>
           </header>
 
-          {/* Day picker */}
-          <section className="mb-6">
-            <div ref={dateScrollRef} dir="ltr"
-              className="date-scroll flex gap-3 overflow-x-auto pb-1"
-              style={{ touchAction: "none", overscrollBehaviorX: "contain", scrollbarWidth: "none" }}
-              onPointerDown={handleDatePointerDown}
-              onPointerMove={handleDatePointerMove}
-              onPointerUp={handleDatePointerUp}
-              onPointerCancel={handleDatePointerUp}>
-              {days.map((day) => {
-                const isSelected = day.dateKey === selectedDateKey;
-                const today = new Date();
-                const isToday = day.date.getDate() === today.getDate() && day.date.getMonth() === today.getMonth() && day.date.getFullYear() === today.getFullYear();
-                const hasWorkout = Boolean(workouts[day.dateKey]);
+          {/* Cycle picker */}
+          <div className="mb-5 flex flex-wrap items-center gap-2">
+            {cyclesLoading && (
+              <span className="inline-flex items-center gap-2 text-sm text-gray-500">
+                <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-[#B4E3BD] border-t-transparent" />
+                Loading cycles…
+              </span>
+            )}
+            {!cyclesLoading &&
+              sortedCycles.map((cycle) => {
+                const active = cycle.id === selectedCycleId;
                 return (
-                  <button key={day.date.toISOString()} type="button" draggable={false} data-day-key={day.dateKey}
-                    onClick={() => { setSelectedDateKey(day.dateKey); setIsEditing(false); setDraft(null); }}
-                    className={`date-card relative flex min-w-[76px] shrink-0 select-none flex-col items-center rounded-2xl border px-4 py-3.5 text-center transition-all duration-200 ${isSelected ? "border-[#B4E3BD] bg-[#B4E3BD] text-black shadow-[0_8px_25px_rgba(180,227,189,0.12)]" : "border-gray-800 bg-gray-900/80 text-gray-300 hover:border-[#B4E3BD]/50 hover:bg-gray-800"}`}>
-                    {isToday && <span className={`mb-1 text-[9px] font-bold uppercase tracking-[0.15em] ${isSelected ? "text-black/60" : "text-[#B4E3BD]"}`}>Today</span>}
-                    <span className="text-[11px] font-medium uppercase tracking-wide opacity-70">{day.weekday}</span>
-                    <span className="mt-0.5 text-2xl font-bold leading-none">{day.dayNum}</span>
-                    <span className="mt-1 text-[11px] opacity-70">{day.month}</span>
-                    <span className={`mt-1.5 h-1.5 w-1.5 rounded-full ${hasWorkout ? (isSelected ? "bg-black/50" : "bg-[#B4E3BD]") : "bg-transparent"}`} />
+                  <button
+                    key={cycle.id}
+                    type="button"
+                    onClick={() => handleSelectCycle(cycle)}
+                    aria-pressed={active}
+                    className={`flex max-w-[220px] items-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold transition-all ${
+                      active
+                        ? "border-[#B4E3BD] bg-[#B4E3BD] text-black"
+                        : "border-gray-800 bg-gray-900/80 text-gray-300 hover:border-[#B4E3BD]/50 hover:text-white"
+                    }`}
+                  >
+                    <span className="truncate">{cycle.name}</span>
+                    <span className={`shrink-0 text-[11px] font-medium ${active ? "text-black/60" : "text-gray-500"}`}>
+                      {cycle.day_count}d
+                    </span>
                   </button>
                 );
               })}
-            </div>
-          </section>
 
-          {/* Workout for the selected day */}
-          <section>
-            <div className="mb-4 flex items-end justify-between gap-4">
-              <h2 className="text-sm font-semibold uppercase tracking-wide text-[#B4E3BD]">{selectedDay.weekday}, {selectedDay.dayNum} {selectedDay.month}</h2>
-              {!isEditing && !loadingWorkouts && selectedWorkout && (
-                <div className="flex items-center gap-2">
-                  <button type="button" onClick={() => setLogModalOpen(true)}
-                    className="shrink-0 rounded-full border border-gray-700 px-4 py-1.5 text-xs font-semibold text-gray-300 transition-colors hover:border-gray-500 hover:text-white">Log workout</button>
-                  {isCoach && <button type="button" onClick={startEditing}
-                    className="shrink-0 rounded-full border border-[#B4E3BD]/40 bg-[#B4E3BD]/10 px-4 py-1.5 text-xs font-semibold text-[#B4E3BD] transition-colors hover:bg-[#B4E3BD]/20">Edit workout</button>}
-                  {isCoach && <button type="button" onClick={() => setLogsViewerOpen(true)}
-                    className="shrink-0 rounded-full border border-gray-700 px-4 py-1.5 text-xs font-semibold text-gray-300 transition-colors hover:border-gray-500 hover:text-white">Show Logs</button>}
-                </div>
-              )}
-              {isCoach && !isEditing && !loadingWorkouts && !selectedWorkout && (
-                <button type="button" onClick={startEditing}
-                  className="shrink-0 rounded-full border border-[#B4E3BD]/40 bg-[#B4E3BD]/10 px-4 py-1.5 text-xs font-semibold text-[#B4E3BD] transition-colors hover:bg-[#B4E3BD]/20">+ Add workout</button>
-              )}
-            </div>
-
-            {loadingWorkouts && <div className="rounded-3xl border border-gray-800 bg-gray-900/60 px-6 py-14 text-center text-sm text-gray-400">Loading workouts...</div>}
-            {!loadingWorkouts && loadError && <div className="rounded-3xl border border-red-900/50 bg-red-950/30 px-6 py-8 text-center text-sm text-red-400">{loadError}</div>}
-
-            {!loadingWorkouts && !loadError && !isEditing && selectedWorkout && (<div className="train-wrap">
-              <div className="rounded-3xl border border-gray-800 bg-gray-900/80 p-5 sm:p-6">
-                <div className="flex items-start justify-between gap-4">
-                  <h3 className="text-xl font-bold tracking-tight">{selectedWorkout.title}</h3>
-                </div>
-                {selectedWorkout.coachName && <p className="mt-1 text-xs text-gray-500">Programmed by {selectedWorkout.coachName}</p>}
-                <div className="mt-5 space-y-5">
-                  {selectedWorkout.sections.map((section, i) => {
-                    const sectionType = (section as any).type;
-                    const isStructured = sectionType && sectionType !== "text";
-                    let displayLines: string[] = [];
-                    if (isStructured) { try { displayLines = formatSection(section as any); } catch { displayLines = section.content ? section.content.split("\n") : []; } }
-                    else { displayLines = section.content ? section.content.split("\n") : []; }
-                    return (<div key={section.id} className={i > 0 ? "border-t border-gray-800 pt-5" : ""}>
-                      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#B4E3BD]">{section.label}</p>
-                      {displayLines.length > 0 ? (<div className="whitespace-pre-wrap text-sm leading-6 text-gray-300">{displayLines.map((line, li) => (
-                        <p key={li} className={li === 0 && isStructured ? "font-semibold text-white" : ""}>{line || "\u00A0"}</p>
-                      ))}</div>) : (<p className="whitespace-pre-wrap text-sm leading-6 text-gray-300">{section.content}</p>)}
-                    </div>);
-                  })}
-                  {selectedWorkout.sections.length === 0 && <p className="text-sm text-gray-500">No details added yet.</p>}
-                </div>
-              </div>
-              <WorkoutComments workoutDate={selectedDateKey} isCoach={isCoach} />
-            </div>)}
-
-            {!loadingWorkouts && !loadError && !isEditing && !selectedWorkout && (
-              <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-gray-800 bg-gray-900/40 px-6 py-14 text-center">
-                <p className="text-sm text-gray-400">No workout has been programmed for this day yet.</p>
-                {isCoach && <button type="button" onClick={startEditing}
-                  className="mt-4 rounded-full bg-[#B4E3BD] px-6 py-2.5 text-sm font-semibold text-black transition-all hover:bg-white active:scale-[0.98]">+ Add workout</button>}
+            {isCoach && !cyclesLoading && !cycleCreating && (
+              <button
+                type="button"
+                onClick={() => setCycleCreating(true)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-gray-700 px-4 py-2 text-sm font-semibold text-gray-400 transition hover:border-[#B4E3BD]/60 hover:text-[#B4E3BD]"
+              >
+                <Ico name="plus" size={14} />
+                New cycle
+              </button>
+            )}
+            {isCoach && cycleCreating && (
+              <div className="flex items-center gap-2">
+                <input
+                  autoFocus
+                  className="w-44 rounded-full border border-[#B4E3BD]/50 bg-gray-900 px-4 py-2 text-sm text-white outline-none placeholder:text-gray-600"
+                  value={cycleDraftName}
+                  onChange={(e) => setCycleDraftName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleCreateCycle();
+                    if (e.key === "Escape") {
+                      setCycleCreating(false);
+                      setCycleDraftName("");
+                    }
+                  }}
+                  placeholder="Cycle name"
+                />
+                <PrimaryButton
+                  onClick={handleCreateCycle}
+                  disabled={!cycleDraftName.trim()}
+                  className="!px-4 !py-2 !text-xs"
+                >
+                  Create
+                </PrimaryButton>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCycleCreating(false);
+                    setCycleDraftName("");
+                  }}
+                  aria-label="Cancel"
+                  className="rounded-full p-2 text-gray-500 transition hover:text-white"
+                >
+                  <Ico name="x" size={16} />
+                </button>
               </div>
             )}
+          </div>
 
-            {isEditing && draft && (
-              <div className="rounded-3xl border border-[#B4E3BD]/30 bg-gray-900/80 p-5 sm:p-6">
-                <div className="mb-4 grid gap-3 sm:grid-cols-2">
-                  <div><label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-gray-500">Title</label>
-                    <input className={inputClasses} value={draft.title}
-                      onChange={(e) => updateDraftField("title", e.target.value)} placeholder="e.g. Strength + Metcon" /></div>
-                  <div><label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-gray-500">Coach name (optional)</label>
-                    <input className={inputClasses} value={draft.coachName ?? ""}
-                      onChange={(e) => updateDraftField("coachName", e.target.value || undefined)} placeholder="Your name" /></div>
-                </div>
-                {draft.sections.length > 0 && (<div className="mt-4 space-y-2">
-                  {draft.sections.map((s: any, i) => (<div key={s.id} className="flex items-start gap-3 rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-3.5">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#B4E3BD]/15 text-xs font-bold text-[#B4E3BD]">{i + 1}</span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold text-white">{s.label || "Untitled section"}</p>
-                      {s.type && s.type !== "text" && <p className="text-xs text-gray-500">
-                        {s.type === "single" && `Single movement${s.movement_name ? ` \u2014 ${s.movement_name}` : ""}`}
-                        {s.type === "complex" && `Complex${s.movement_count ? ` (${s.movement_count} movements)` : ""}`}
-                        {s.type === "conditioning" && "Conditioning"}
-                      </p>}
+          {cycleError && (
+            <p className="mb-4 rounded-lg border border-red-900/50 bg-red-950/30 px-3 py-2 text-sm text-red-400">
+              {cycleError}
+            </p>
+          )}
+
+          {/* Empty: no cycles */}
+          {!selectedCycle && !cyclesLoading && (
+            <div className="flex flex-col items-center rounded-3xl border border-dashed border-gray-800 bg-gray-900/40 px-6 py-20 text-center">
+              <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[#B4E3BD]/10 text-[#B4E3BD]">
+                <Ico name="cycles" size={22} />
+              </span>
+              <p className="text-sm font-semibold text-gray-200">No training cycles yet</p>
+              <p className="mt-1 max-w-xs text-sm text-gray-500">
+                {isCoach
+                  ? "Create your first cycle, then program each day."
+                  : "No cycle has been assigned to you yet. Ask your coach to add you to one."}
+              </p>
+              {isCoach && (
+                <PrimaryButton onClick={() => setCycleCreating(true)} className="mt-5">
+                  <Ico name="plus" size={15} />
+                  Create first cycle
+                </PrimaryButton>
+              )}
+            </div>
+          )}
+
+          {selectedCycle && (
+            <>
+              {/* Cycle summary */}
+              <div className="mb-4 rounded-3xl border border-gray-800 bg-gray-900/60 p-5 sm:p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    {cycleRenaming ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          autoFocus
+                          className="w-56 rounded-xl border border-[#B4E3BD]/50 bg-gray-950 px-3 py-2 text-sm text-white outline-none"
+                          value={cycleRenameValue}
+                          onChange={(e) => setCycleRenameValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") handleRenameCycle();
+                            if (e.key === "Escape") setCycleRenaming(false);
+                          }}
+                        />
+                        <PrimaryButton
+                          onClick={handleRenameCycle}
+                          disabled={!cycleRenameValue.trim()}
+                          className="!px-4 !py-2 !text-xs"
+                        >
+                          Save
+                        </PrimaryButton>
+                        <GhostButton onClick={() => setCycleRenaming(false)}>Cancel</GhostButton>
+                      </div>
+                    ) : (
+                      <h2 className="truncate text-xl font-bold text-white">{selectedCycle.name}</h2>
+                    )}
+                    <p className="mt-1 text-sm text-gray-500">
+                      {programmedCount} of {cycleDayCount} days programmed
+                    </p>
+                  </div>
+
+                  {isCoach && !cycleRenaming && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <GhostButton
+                        onClick={() => {
+                          setCycleRenameValue(selectedCycle.name);
+                          setCycleRenaming(true);
+                        }}
+                      >
+                        <Ico name="pencil" size={13} />
+                        Rename
+                      </GhostButton>
+                      <GhostButton onClick={handleAddDays}>
+                        <Ico name="plus" size={13} />
+                        {ADD_DAYS_STEP} days
+                      </GhostButton>
+                      <GhostButton danger onClick={() => setConfirmDeleteCycle(true)}>
+                        <Ico name="trash" size={13} />
+                        Delete
+                      </GhostButton>
                     </div>
-                    <div className="flex gap-1.5">
-                      <button type="button" onClick={() => { setEditingSection(s); setTimeout(() => setSectionBuilderOpen(true), 10); }}
-                        className="rounded-lg border border-gray-800 px-2.5 py-1 text-[11px] font-medium text-gray-400 transition hover:border-[#B4E3BD]/40 hover:text-[#B4E3BD]">Edit</button>
-                      <button type="button" onClick={() => setConfirmRemoveSection(s.id)}
-                        className="rounded-lg border border-gray-800 px-2.5 py-1 text-[11px] font-medium text-red-400/60 transition hover:border-red-900/40 hover:text-red-400">Remove</button>
-                    </div>
-                  </div>))}
-                </div>)}
-                <div className="mt-4 flex flex-wrap items-center gap-2">
-                  <button type="button" onClick={() => { setEditingSection(null); setSectionBuilderOpen(true); }}
-                    className="rounded-full border border-dashed border-gray-700 px-4 py-2 text-xs font-semibold text-gray-400 transition hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD]">+ Add section</button>
+                  )}
                 </div>
-                {saveError && <p className="mt-4 rounded-lg border border-red-900/50 bg-red-950/30 px-3 py-2 text-sm text-red-400">{saveError}</p>}
-                <div className="mt-6 flex flex-wrap items-center gap-3">
-                  <button type="button" onClick={saveDraft} disabled={saving}
-                    className="rounded-full bg-[#B4E3BD] px-6 py-2.5 text-sm font-semibold text-black transition-all hover:bg-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50">{saving ? "Saving..." : "Save"}</button>
-                  <button type="button" onClick={cancelEditing} disabled={saving}
-                    className="rounded-full border border-gray-800 px-6 py-2.5 text-sm font-semibold text-gray-300 transition-colors hover:border-gray-600">Cancel</button>
-                  {selectedWorkout && <button type="button" onClick={() => setConfirmDeleteWorkout(true)} disabled={saving}
-                    className="ms-auto rounded-full px-4 py-2.5 text-sm font-semibold text-red-400/80 transition-colors hover:text-red-400">Delete workout</button>}
+
+                <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-gray-800" aria-hidden>
+                  <div
+                    className="h-full rounded-full bg-[#B4E3BD] transition-all duration-500"
+                    style={{ width: `${progress}%` }}
+                  />
                 </div>
               </div>
-            )}
-          </section>
+
+              {/* Day slider */}
+              <div className="mb-6">
+                <DaySlider
+                  count={cycleDayCount}
+                  selected={selectedDayNumber}
+                  programmed={programmedDays}
+                  onSelect={handleSelectDay}
+                  onAddDays={isCoach ? handleAddDays : undefined}
+                />
+              </div>
+
+              {renderWorkoutArea()}
+            </>
+          )}
         </div>
       </div>
     );
   }
-
-  const inputClasses =
-    "w-full rounded-xl border border-gray-800 bg-gray-950 px-3 py-2 text-sm text-white placeholder:text-gray-600 outline-none focus:border-[#B4E3BD] transition-colors";
 
   // Still checking the session, or we're mid-redirect to /login.
   if (!authChecked || !currentUser) {
     return (
       <main className="flex min-h-[calc(100vh-5rem)] items-center justify-center bg-gray-950 text-white">
         <p className="text-sm text-gray-400">
-          {!authChecked ? "Checking your session..." : t("notLoggedIn")}
+          {!authChecked ? "Checking your session…" : t("notLoggedIn")}
         </p>
       </main>
     );
@@ -1123,44 +2370,61 @@ export default function DashboardPage() {
 
   return (
     <main className="flex min-h-[calc(100vh-5rem)] bg-gray-950 text-white">
-      {/* Mobile hamburger */}
-      <button type="button" onClick={() => setSidebarOpen(true)}
-        className="fixed left-4 top-24 z-50 flex h-10 w-10 items-center justify-center rounded-2xl border border-gray-800 bg-gray-900/80 text-gray-400 backdrop-blur-sm transition-all hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD] lg:hidden">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-          <path d="M4 6h16M4 12h16M4 18h16" />
-        </svg>
-      </button>
-
       {renderSidebar()}
 
-      <div className="flex-1 min-h-[calc(100vh-5rem)] overflow-y-auto">
+      <div className="min-w-0 flex-1">
+        {/* Mobile top bar */}
+        <div className="sticky top-20 z-30 flex items-center gap-3 border-b border-white/5 bg-gray-950/90 px-4 py-3 backdrop-blur-xl lg:hidden">
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            aria-label="Open menu"
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-gray-800 text-gray-300 transition hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD]"
+          >
+            <Ico name="menu" size={18} />
+          </button>
+          <p className="text-sm font-semibold text-white">{viewTitle}</p>
+        </div>
+
         {dashboardView === "home" && renderHomeView()}
         {dashboardView === "athletes" && renderAthletesView()}
         {dashboardView === "training-cycles" && renderTrainingCyclesView()}
       </div>
 
       {/* ───── Modals ────────────────────────────────────────────────── */}
-      <MyRecordsModal
-        open={recordsModalOpen}
-        onClose={() => setRecordsModalOpen(false)}
-      />
+      <MyRecordsModal open={recordsModalOpen} onClose={() => setRecordsModalOpen(false)} />
+
+      {recordsFor && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setRecordsFor(null)}
+        >
+          <div onClick={(e) => e.stopPropagation()} className="w-full max-w-lg">
+            <RecordsEditor
+              getUrl={`/athlete-records/${recordsFor.id}`}
+              putUrl={`/athlete-records/${recordsFor.id}`}
+              eyebrow={`@${recordsFor.username}`}
+              title={recordsFor.full_name || recordsFor.username}
+              subtitle="Editing this athlete's personal bests. Weight is measured in kilograms."
+              onDone={() => setRecordsFor(null)}
+              doneLabel="Close"
+            />
+          </div>
+        </div>
+      )}
+
       <LogWorkoutModal
         open={logModalOpen}
         onClose={() => setLogModalOpen(false)}
-        workoutDate={selectedDay?.dateKey ?? ""}
-        sections={selectedWorkout ? extractMovementsForLog(selectedWorkout.sections) : []}
+        workoutId={selectedCycleWorkout?.id}
+        sections={selectedCycleWorkout ? extractMovementsForLog(selectedCycleWorkout.sections) : []}
       />
       {isCoach && (
         <WorkoutLogsViewer
           open={logsViewerOpen}
           onClose={() => setLogsViewerOpen(false)}
-          workoutDate={selectedDay?.dateKey ?? ""}
-        />
-      )}
-      {isCoach && (
-        <AthleteRosterModal
-          open={athleteRosterOpen}
-          onClose={() => setAthleteRosterOpen(false)}
+          workoutId={selectedCycleWorkout?.id}
+          sections={selectedCycleWorkout?.sections}
         />
       )}
       <WorkoutSectionModal
@@ -1184,11 +2448,33 @@ export default function DashboardPage() {
       <ConfirmDialog
         open={confirmDeleteWorkout}
         title="Delete workout"
-        message="Are you sure you want to delete the entire workout for this day? This cannot be undone."
+        message={`Delete the workout for day ${selectedDayNumber}? This cannot be undone.`}
         confirmLabel="Delete"
         onConfirm={deleteWorkout}
         onCancel={() => setConfirmDeleteWorkout(false)}
       />
+      <ConfirmDialog
+        open={confirmDeleteCycle}
+        title="Delete cycle"
+        message={`Delete “${selectedCycle?.name ?? "this cycle"}” and every workout in it? This cannot be undone.`}
+        confirmLabel="Delete cycle"
+        onConfirm={handleDeleteCycle}
+        onCancel={() => setConfirmDeleteCycle(false)}
+      />
+
+      {menu && currentUser && (
+        <AthleteContextMenu
+          key={`${menu.athlete.id}-${menu.x}-${menu.y}`}
+          athlete={menu.athlete}
+          anchor={{ x: menu.x, y: menu.y }}
+          actor={currentUser}
+          cycles={cycles}
+          onClose={closeMenu}
+          onRoleChanged={handleRoleChanged}
+          notify={notify}
+        />
+      )}
+      {toast && <ToastView key={toast.id} toast={toast} onClose={() => setToast(null)} />}
     </main>
   );
 }

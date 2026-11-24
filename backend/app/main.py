@@ -18,9 +18,11 @@ from app.routers import (
     health,
     movements,
     section_templates,
+    training_cycles,
     users,
     workout_logs,
     workouts,
+    cycle_assignments
 )
 
 settings = get_settings()
@@ -104,12 +106,17 @@ app.include_router(health.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
 app.include_router(users.router, prefix="/api")
 app.include_router(workouts.router, prefix="/api")
+app.include_router(training_cycles.router, prefix="/api")
 app.include_router(athlete_records.router, prefix="/api")
 app.include_router(comments.router, prefix="/api")
+app.include_router(comments.id_comment_router, prefix="/api")
 app.include_router(movements.router, prefix="/api")
 app.include_router(complexes.router, prefix="/api")
 app.include_router(section_templates.router, prefix="/api")
 app.include_router(workout_logs.router, prefix="/api")
+app.include_router(workout_logs.id_log_router, prefix="/api")
 app.include_router(competition_athletes.router, prefix="/api")
 app.include_router(competition_schedule.router, prefix="/api")
 app.include_router(competition_standings.router, prefix="/api")
+app.include_router(cycle_assignments.router, prefix="/api")
+

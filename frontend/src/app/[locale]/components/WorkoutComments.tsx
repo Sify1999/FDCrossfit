@@ -43,7 +43,10 @@ type CommentData = {
 };
 
 type Props = {
-  workoutDate: string;
+  /** Date-based lookup (home view) */
+  workoutDate?: string;
+  /** ID-based lookup (training cycles view) */
+  workoutId?: number;
   isCoach: boolean;
 };
 
@@ -78,7 +81,7 @@ function initials(str: string): string {
 // Component
 // ─────────────────────────────────────────────
 
-export default function WorkoutComments({ workoutDate, isCoach }: Props) {
+export default function WorkoutComments({ workoutDate, workoutId, isCoach }: Props) {
   const t = useTranslations("comments");
 
   const [user, setUser] = useState<CurrentUser | null>(null);
@@ -109,9 +112,18 @@ export default function WorkoutComments({ workoutDate, isCoach }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const data = await api.get<CommentData[]>(
-        `/workouts/${workoutDate}/comments`,
-      );
+      let data: CommentData[];
+      if (workoutId) {
+        data = await api.get<CommentData[]>(`/comments/workout/${workoutId}`);
+      } else if (workoutDate) {
+        data = await api.get<CommentData[]>(
+          `/workouts/${workoutDate}/comments`,
+        );
+      } else {
+        setComments([]);
+        setLoading(false);
+        return;
+      }
       setComments(data);
       setVisibleParentCount(INITIAL_PARENT_COUNT);
       setReplyVisibleCount({});
@@ -120,7 +132,7 @@ export default function WorkoutComments({ workoutDate, isCoach }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [workoutDate]);
+  }, [workoutDate, workoutId]);
 
   useEffect(() => {
     loadComments();
@@ -171,20 +183,24 @@ export default function WorkoutComments({ workoutDate, isCoach }: Props) {
     setSubmitting(true);
     setSubmitError(null);
     try {
-      await api.post(`/workouts/${workoutDate}/comments`, {
-        content,
-        parent_id: replyTo?.id ?? null,
-      });
+      if (workoutId) {
+        await api.post(`/comments/workout/${workoutId}`, {
+          content,
+          parent_id: replyTo?.id ?? null,
+        });
+      } else if (workoutDate) {
+        await api.post(`/workouts/${workoutDate}/comments`, {
+          content,
+          parent_id: replyTo?.id ?? null,
+        });
+      }
       setNewContent("");
       setReplyTo(null);
       setSubmitError(null);
-      // Start cooldown timer client-side
       startCooldown(15);
       await loadComments();
     } catch (err) {
       const msg = getErrorMessage(err, "Failed to post comment");
-      // Check if the server returned a rate-limit or duplicate error with
-      // cooldown info (e.g. "You can comment again in ~12s")
       const cooldownMatch = msg.match(/you can comment again in ~?(\d+)/i);
       if (cooldownMatch) {
         startCooldown(parseInt(cooldownMatch[1], 10));
@@ -228,7 +244,11 @@ export default function WorkoutComments({ workoutDate, isCoach }: Props) {
 
   async function handleDelete(commentId: number) {
     try {
-      await api.delete(`/workouts/${workoutDate}/comments/${commentId}`);
+      if (workoutId) {
+        await api.delete(`/comments/workout/${workoutId}/${commentId}`);
+      } else if (workoutDate) {
+        await api.delete(`/workouts/${workoutDate}/comments/${commentId}`);
+      }
       await loadComments();
     } catch (err) {
       setError(getErrorMessage(err, "Failed to delete comment"));

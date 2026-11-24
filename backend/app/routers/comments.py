@@ -101,3 +101,160 @@ async def remove_comment(
             status.HTTP_404_NOT_FOUND,
             "Comment not found or you don't have permission to delete it",
         )
+
+
+# ─── ID-based comment routes (for cycle-based workouts) ──────────────────
+
+
+@router.get("/by-workout-id/{workout_id}", response_model=list[CommentRead])
+async def list_comments_by_workout_id(
+    workout_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> list[CommentRead]:
+    """Fetch comments by workout ID (used by the training cycle view)."""
+    from app.services.workout import get_workout_by_id as _get_workout_by_id
+    workout = await _get_workout_by_id(db, workout_id)
+    if workout is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workout not found")
+    return await get_comments_for_workout(db, workout.id)
+
+
+@router.post("/by-workout-id/{workout_id}", response_model=CommentRead, status_code=status.HTTP_201_CREATED)
+async def add_comment_by_workout_id(
+    workout_id: int,
+    data: CommentCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> CommentRead:
+    """Post a comment by workout ID (used by the training cycle view)."""
+    from app.services.workout import get_workout_by_id as _get_workout_by_id
+    workout = await _get_workout_by_id(db, workout_id)
+    if workout is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workout not found")
+
+    # ── Rate limiting ──────────────────────────────────────────────
+    err = check_cooldown(current_user.id)
+    if err:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, err)
+
+    err = check_hourly_limit(current_user.id)
+    if err:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, err)
+
+    # ── Duplicate detection ────────────────────────────────────────
+    recent = await db.execute(
+        select(Comment.content)
+        .where(Comment.user_id == current_user.id)
+        .order_by(Comment.created_at.desc())
+        .limit(5)
+    )
+    recent_contents = list(recent.scalars().all())
+    err = check_duplicate(current_user.id, data.content, recent_contents)
+    if err:
+        raise HTTPException(status.HTTP_409_CONFLICT, err)
+
+    if data.parent_id is not None:
+        parent = await get_comment_by_id(db, data.parent_id)
+        if parent is None or parent.workout_id != workout.id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Parent comment not found")
+        if parent.parent_id is not None:
+            data.parent_id = parent.parent_id
+
+    comment = await create_comment(db, workout.id, current_user.id, data)
+    record_comment(current_user.id)
+    return comment
+
+
+@router.delete("/by-workout-id/{workout_id}/{comment_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_comment_by_workout_id(
+    workout_id: int,
+    comment_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> None:
+    """Delete a comment by workout ID (used by the training cycle view)."""
+    is_coach = current_user.role in ("coach", "admin")
+    deleted = await delete_comment(db, comment_id, current_user.id, is_coach)
+    if not deleted:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "Comment not found or you don't have permission to delete it",
+        )
+
+
+# ─── Cleaner ID-based comment router (no workout_date in path) ──────────
+
+id_comment_router = APIRouter(prefix="/comments", tags=["comments"])
+
+
+@id_comment_router.get("/workout/{workout_id}", response_model=list[CommentRead])
+async def list_comments_by_workout_id_clean(
+    workout_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> list[CommentRead]:
+    """Fetch comments by workout ID — used by the training cycle view."""
+    from app.services.workout import get_workout_by_id as _get_workout_by_id
+    workout = await _get_workout_by_id(db, workout_id)
+    if workout is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workout not found")
+    return await get_comments_for_workout(db, workout.id)
+
+
+@id_comment_router.post("/workout/{workout_id}", response_model=CommentRead, status_code=status.HTTP_201_CREATED)
+async def add_comment_by_workout_id_clean(
+    workout_id: int,
+    data: CommentCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> CommentRead:
+    """Post a comment by workout ID — used by the training cycle view."""
+    from app.services.workout import get_workout_by_id as _get_workout_by_id
+    workout = await _get_workout_by_id(db, workout_id)
+    if workout is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workout not found")
+
+    err = check_cooldown(current_user.id)
+    if err:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, err)
+    err = check_hourly_limit(current_user.id)
+    if err:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, err)
+
+    recent = await db.execute(
+        select(Comment.content)
+        .where(Comment.user_id == current_user.id)
+        .order_by(Comment.created_at.desc())
+        .limit(5)
+    )
+    recent_contents = list(recent.scalars().all())
+    err = check_duplicate(current_user.id, data.content, recent_contents)
+    if err:
+        raise HTTPException(status.HTTP_409_CONFLICT, err)
+
+    if data.parent_id is not None:
+        parent = await get_comment_by_id(db, data.parent_id)
+        if parent is None or parent.workout_id != workout.id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Parent comment not found")
+        if parent.parent_id is not None:
+            data.parent_id = parent.parent_id
+
+    comment = await create_comment(db, workout.id, current_user.id, data)
+    record_comment(current_user.id)
+    return comment
+
+
+@id_comment_router.delete("/workout/{workout_id}/{comment_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_comment_by_workout_id_clean(
+    workout_id: int,
+    comment_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> None:
+    """Delete a comment by workout ID — used by the training cycle view."""
+    is_coach = current_user.role in ("coach", "admin")
+    deleted = await delete_comment(db, comment_id, current_user.id, is_coach)
+    if not deleted:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "Comment not found or you don't have permission to delete it",
+        )

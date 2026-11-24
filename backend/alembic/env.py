@@ -11,7 +11,7 @@ from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
-from app.models import User, Workout, AthleteRecord, Comment, Movement, Complex, SectionTemplate, WorkoutLog, CompetitionAthlete  # noqa: E402, F401
+from app.models import User, Workout, TrainingCycle, AthleteRecord, Comment, Movement, Complex, SectionTemplate, WorkoutLog, CompetitionAthlete  # noqa: E402, F401
 from app.core.config import get_settings
 
 # Alembic Config object
@@ -27,7 +27,7 @@ if config.config_file_name is not None:
 
 # Import all models so Alembic's autogenerate can detect them
 from app.db.base import Base  # noqa: E402
-from app.models import User, Workout, AthleteRecord, Comment, Movement, Complex, SectionTemplate, WorkoutLog  # noqa: E402, F401
+from app.models import User, Workout, TrainingCycle, AthleteRecord, Comment, Movement, Complex, SectionTemplate, WorkoutLog  # noqa: E402, F401
 
 target_metadata = Base.metadata
 

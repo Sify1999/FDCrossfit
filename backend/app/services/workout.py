@@ -21,6 +21,11 @@ async def get_workout_by_date(db: AsyncSession, day: date) -> Workout | None:
     return result.scalar_one_or_none()
 
 
+async def get_workout_by_id(db: AsyncSession, workout_id: int) -> Workout | None:
+    result = await db.execute(select(Workout).where(Workout.id == workout_id))
+    return result.scalar_one_or_none()
+
+
 async def upsert_workout(
     db: AsyncSession, day: date, data: WorkoutUpsert, created_by_id: int | None
 ) -> Workout:

@@ -49,7 +49,10 @@ type AthleteInfo = {
 type Props = {
   open: boolean;
   onClose: () => void;
-  workoutDate: string;
+  workoutDate?: string;
+  workoutId?: number;
+  /** Optional sections metadata (for cycle view, passed directly) */
+  sections?: any[];
 };
 
 function initials(name: string): string {
@@ -61,7 +64,7 @@ function formatDate(iso: string): string {
   catch { return iso; }
 }
 
-export default function WorkoutLogsViewer({ open, onClose, workoutDate }: Props) {
+export default function WorkoutLogsViewer({ open, onClose, workoutDate, workoutId, sections: sectionsProp }: Props) {
   useBodyScrollLock(open);
   const [logs, setLogs] = useState<WorkoutLogEntry[]>([]);
   const [athletes, setAthletes] = useState<AthleteInfo[]>([]);
@@ -85,17 +88,20 @@ export default function WorkoutLogsViewer({ open, onClose, workoutDate }: Props)
     setLoading(true);
     async function load() {
       try {
-        const [logsData, usersData, workoutData] = await Promise.all([
-          api.get<WorkoutLogEntry[]>(`/workouts/${workoutDate}/logs`),
+        const logsUrl = workoutId
+          ? `/workout-logs/${workoutId}`
+          : `/workouts/${workoutDate}/logs`;
+        const [logsData, usersData] = await Promise.all([
+          api.get<WorkoutLogEntry[]>(logsUrl),
           api.get<AthleteInfo[]>(`/users`),
-          api.get<{ sections: any[] }>(`/workouts/${workoutDate}`).catch(() => null),
         ]);
         setLogs(logsData);
         setAthletes(usersData);
         // Build a map of section_id -> { format, rounds, score_type, ranking_direction }
-        if (workoutData?.sections) {
+        const sectionsToUse = sectionsProp;
+        if (sectionsToUse) {
           const map: Record<string, { format?: string; rounds?: number; score_type?: string; ranking_direction?: string }> = {};
-          for (const sec of workoutData.sections) {
+          for (const sec of sectionsToUse) {
             if (sec.id) {
               map[sec.id] = {
                 format: sec.format,
@@ -114,7 +120,7 @@ export default function WorkoutLogsViewer({ open, onClose, workoutDate }: Props)
       }
     }
     load();
-  }, [open, workoutDate]);
+  }, [open, workoutDate, workoutId, sectionsProp]);
 
   function athleteName(userId: number): string {
     const a = athletes.find((u) => u.id === userId);

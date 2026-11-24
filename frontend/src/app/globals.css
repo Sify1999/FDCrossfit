@@ -85,6 +85,33 @@
     cursor: grabbing;
   }
 
+  /* Smooth horizontal scroll snap */
+  .cycle-scroll {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: pan-x;
+    scroll-snap-type: x mandatory;
+    scroll-padding: 1rem;
+  }
+
+  .cycle-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cycle-scroll:active {
+    cursor: grabbing;
+  }
+
+  .cycle-day-card {
+    scroll-snap-align: start;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   .date-card {
     scroll-snap-align: start;
 

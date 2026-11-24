@@ -1,4 +1,6 @@
-from datetime import date, datetime
+from __future__ import annotations
+
+from datetime import date as date_type, datetime
 
 from pydantic import BaseModel, Field
 
@@ -71,9 +73,16 @@ class WorkoutUpsert(WorkoutBase):
     separate POST/PATCH for a "one workout per date" resource."""
 
 
+class CycleWorkoutUpsert(WorkoutBase):
+    """Body for PUT /api/cycles/{cycle_id}/days/{day_number}."""
+    pass
+
+
 class WorkoutRead(WorkoutBase):
     id: int
-    date: date
+    date: date_type | None = None
+    cycle_id: int | None = None
+    day_number: int | None = None
     created_at: datetime
     updated_at: datetime
 

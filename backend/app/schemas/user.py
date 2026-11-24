@@ -58,6 +58,12 @@ class UserRead(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class RoleUpdate(BaseModel):
+
+    role: RoleLiteral
+
+
+
 # ─── Auth ─────────────────────────────────────────────────────────────
 class TokenResponse(BaseModel):
     access_token: str

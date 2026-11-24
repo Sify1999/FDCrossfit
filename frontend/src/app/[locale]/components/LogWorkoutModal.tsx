@@ -41,7 +41,8 @@ type LogData = LogSectionEntry[];
 type Props = {
   open: boolean;
   onClose: () => void;
-  workoutDate: string;
+  workoutDate?: string;
+  workoutId?: number;
   sections: SectionForLog[];
 };
 
@@ -68,7 +69,7 @@ export type SectionForLog = {
   effort?: string;
   zone?: string;
 };
-export default function LogWorkoutModal({ open, onClose, workoutDate, sections }: Props) {
+export default function LogWorkoutModal({ open, onClose, workoutDate, workoutId, sections }: Props) {
   useBodyScrollLock(open);
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [logData, setLogData] = useState<LogData>([]);
@@ -83,16 +84,17 @@ export default function LogWorkoutModal({ open, onClose, workoutDate, sections }
   }, [open]);
 
   useEffect(() => {
-    if (!open || !workoutDate) return;
+    if (!open || (!workoutDate && !workoutId)) return;
     let cancelled = false;
 
     async function loadExisting() {
       setLoading(true);
       setError(null);
       try {
-        const data = await api.get<{ log_data: LogData; updated_at: string }>(
-          `/workouts/${workoutDate}/logs/mine`
-        );
+        const url = workoutId
+          ? `/workout-logs/mine/${workoutId}`
+          : `/workouts/${workoutDate}/logs/mine`;
+        const data = await api.get<{ log_data: LogData; updated_at: string }>(url);
         if (!cancelled) {
           setLogData(data.log_data?.length ? mergeLogWithSections(data.log_data, sections) : buildEmptyLog(sections));
         }
@@ -108,7 +110,7 @@ export default function LogWorkoutModal({ open, onClose, workoutDate, sections }
     setLogData(buildEmptyLog(sections));
     loadExisting();
     return () => { cancelled = true; };
-  }, [open, workoutDate, sections]);
+  }, [open, workoutDate, workoutId, sections]);
 
   function buildEmptyLog(sectionList: SectionForLog[]): LogData {
     return sectionList.map((sec) => ({
@@ -290,11 +292,14 @@ export default function LogWorkoutModal({ open, onClose, workoutDate, sections }
   }
 
   async function handleSave() {
-    if (!workoutDate) return;
+    if (!workoutDate && !workoutId) return;
     setSaving(true);
     setError(null);
     try {
-      await api.put(`/workouts/${workoutDate}/logs/mine`, { log_data: logData });
+      const url = workoutId
+        ? `/workout-logs/mine/${workoutId}`
+        : `/workouts/${workoutDate}/logs/mine`;
+      await api.put(url, { log_data: logData });
       onClose();
     } catch (err) {
       setError(getErrorMessage(err, "Failed to save workout log"));
