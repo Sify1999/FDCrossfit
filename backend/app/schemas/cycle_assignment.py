@@ -11,7 +11,7 @@ class AssignedCycleRead(BaseModel):
     day_count: int
     created_at: datetime
     updated_at: datetime
-
+    is_default: bool = False
 
 class UserCycleIds(BaseModel):
     cycle_ids: list[int]

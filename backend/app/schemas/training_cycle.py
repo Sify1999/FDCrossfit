@@ -18,5 +18,14 @@ class TrainingCycleRead(BaseModel):
     day_count: int
     created_at: datetime
     updated_at: datetime
+    is_default: bool = False
 
     model_config = {"from_attributes": True}
+
+
+class AppendCycleResult(BaseModel):
+    cycle: TrainingCycleRead          # the target cycle, with its new day_count
+    copied_workouts: int              # how many programmed days were copied
+    first_new_day: int
+    last_new_day: int
+

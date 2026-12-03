@@ -5,7 +5,8 @@ import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState, type ReactNode } from "react";
 
 const MAP_EMBED_SRC =
-  "https://www.google.com/maps?q=35.83099962173378,51.00531177488845&z=16&output=embed";
+  "https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3234.7342552825576!2d51.005311775652245!3d35.83099527253945!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x3f8dbfd69a31e167%3A0x7d78b04d7c5022f8!2sCrossfit%20FD!5e0!3m2!1sen!2suk!4v1795815623299!5m2!1sen!2suk";
+
 
 // Must match the email shown in the footer translations (footer.email).
 const CONTACT_EMAIL = "alirezagh1245@gmail.com";

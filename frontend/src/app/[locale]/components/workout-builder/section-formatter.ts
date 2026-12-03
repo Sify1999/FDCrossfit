@@ -193,6 +193,9 @@ export function formatSingleMovementSection(
     }
   }
 
+  if(section.tempo) {
+    lines.push(`Tempo: ${section.tempo}`)
+  }
   if (section.rest_seconds) {
     lines.push(`Rest: ${formatRest(section.rest_seconds)}`);
   }
@@ -268,7 +271,7 @@ export function formatConditioningSection(
     const intervalCount = (section.interval_groups?.length ?? 1);
     const perRound = interval * intervalCount;
     const totalDuration = perRound * rounds;
-    lines.push(`Every ${formatMinutes(interval)} for ${formatMinutes(totalDuration)} (${rounds} rounds):`);
+    lines.push(`Every ${formatMinutes(interval)} Minutes for ${formatMinutes(totalDuration)} Minutes (${rounds} rounds):`);
     // Use interval_groups if available (each is a sub-interval within a round),
     // otherwise fall back to flat movements
     if (section.interval_groups && section.interval_groups.length > 0) {
@@ -297,7 +300,7 @@ export function formatConditioningSection(
     if (scoreFt) lines.push(`  ${scoreFt}`);
   } else if (fmt === "RFT") {
     const header = `${section.rounds ?? "?"} ROUNDS FOR TIME`.trim();
-    lines.push(section.time_cap_minutes ? `${header} / TC ${section.time_cap_minutes} min` : header);
+    lines.push(section.time_cap_minutes ? `${header} / Time Cap ${section.time_cap_minutes} min` : header);
     for (const mov of section.movements) {
       lines.push(formatMovementRow(mov));
     }
@@ -324,7 +327,7 @@ export function formatConditioningSection(
         : mov.reps;
       // Show unit after reps if not "reps" (e.g. "400 m")
       const unitSuffix = mov.unit && mov.unit !== "reps" ? ` ${mov.unit}` : "";
-      let text = repsStr ? `${repsStr}${unitSuffix} ${mov.movement_name}` : mov.movement_name;
+      let text = repsStr ? `${mov.movement_name} ${repsStr}${unitSuffix} ` : mov.movement_name;
       if (mov.weight) {
         text += ` @ ${mov.weight}`;
       }

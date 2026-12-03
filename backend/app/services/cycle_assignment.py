@@ -46,25 +46,34 @@ async def unassign_cycle(db: AsyncSession, user_id: int, cycle_id: int) -> None:
 
 
 async def list_cycles_for_user(db: AsyncSession, user: User) -> list[dict]:
-    """Coaches/admins: every cycle. Members: only the ones assigned to them."""
+    """Coaches/admins: every cycle. Members: the default cycle plus the
+    ones assigned to them."""
     if user.role in (UserRole.coach, UserRole.admin):
         stmt = text(
-            f"SELECT id, name, day_count, created_at, updated_at FROM {CYCLES_TABLE} ORDER BY id DESC"
+            f"SELECT id, name, day_count, is_default, created_at, updated_at "
+            f"FROM {CYCLES_TABLE} ORDER BY id DESC"
         )
     else:
         stmt = text(
-            f"SELECT c.id, c.name, c.day_count, c.created_at, c.updated_at "
+            f"SELECT c.id, c.name, c.day_count, c.is_default, c.created_at, c.updated_at "
             f"FROM {CYCLES_TABLE} c "
-            f"JOIN cycle_assignments a ON a.cycle_id = c.id "
-            f"WHERE a.user_id = :uid ORDER BY c.id DESC"
+            f"WHERE c.is_default "
+            f"   OR EXISTS (SELECT 1 FROM cycle_assignments a "
+            f"              WHERE a.cycle_id = c.id AND a.user_id = :uid) "
+            f"ORDER BY c.id DESC"
         ).bindparams(uid=user.id)
     result = await db.execute(stmt)
     return [dict(row._mapping) for row in result.all()]
 
 
 async def user_can_view_cycle(db: AsyncSession, user: User, cycle_id: int) -> bool:
-    """Use this to guard your existing /cycles/{id}/... endpoints for members."""
+    """Coaches/admins: always. Members: the default cycle or an assigned one."""
     if user.role in (UserRole.coach, UserRole.admin):
+        return True
+    is_default = await db.execute(
+        text(f"SELECT 1 FROM {CYCLES_TABLE} WHERE id = :id AND is_default").bindparams(id=cycle_id)
+    )
+    if is_default.first() is not None:
         return True
     result = await db.execute(
         select(CycleAssignment.id).where(

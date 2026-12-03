@@ -8,7 +8,7 @@ TODO: Add gym-specific service methods:
       - purchase_subscription: handle subscription/payment flow
 """
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import hash_password
@@ -32,14 +32,18 @@ async def create_user(db: AsyncSession, data: UserCreate) -> User:
 
 
 async def get_user_by_email(db: AsyncSession, email: str) -> User | None:
-    """Look up a user by email."""
-    result = await db.execute(select(User).where(User.email == email))
+    """Case-insensitive lookup by email."""
+    result = await db.execute(
+        select(User).where(func.lower(User.email) == func.lower(email))
+    )
     return result.scalar_one_or_none()
 
 
 async def get_user_by_username(db: AsyncSession, username: str) -> User | None:
-    """Look up a user by username."""
-    result = await db.execute(select(User).where(User.username == username))
+    """Case-insensitive lookup by username."""
+    result = await db.execute(
+        select(User).where(func.lower(User.username) == func.lower(username))
+    )
     return result.scalar_one_or_none()
 
 

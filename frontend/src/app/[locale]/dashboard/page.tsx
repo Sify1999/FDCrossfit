@@ -15,7 +15,9 @@ import type { WorkoutSection as StructuredSection } from "../components/workout-
 import { formatSection } from "../components/workout-builder/section-formatter";
 import { ConfirmDialog } from "../components/workout-builder/UiHelpers";
 import LogWorkoutModal, { type SectionForLog } from "../components/LogWorkoutModal";
-import WorkoutLogsViewer from "../components/WorkoutLogsViewer";
+import CycleAthletesModal from "../components/CycleAthletesModal";
+import AppendCycleModal, { type AppendResult } from "../components/AppendCycleModal";
+import DayContextMenu, { type DayClipboard } from "../components/DayContextMenu";
 
 // ─────────────────────────────────────────────
 // Icons — one tiny helper so every icon shares the same stroke style
@@ -43,6 +45,9 @@ const ICON_PATHS = {
   check: "M20 6 9 17l-5-5",
   shield: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z",
   more: "M5 12h.01M12 12h.01M19 12h.01",
+  layers: "M12 2 2 7l10 5 10-5-10-5ZM2 17l10 5 10-5M2 12l10 5 10-5",
+  copy: "M11 9h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
+  star: "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z",
   alert: "M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z",
   clipboard: "M9 4h6M9 2h6a1 1 0 0 1 1 1v2H8V3a1 1 0 0 1 1-1ZM8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6M9 16h4",
 } as const;
@@ -102,6 +107,7 @@ type TrainingCycle = {
   day_count: number;
   created_at: string;
   updated_at: string;
+  is_default: boolean;
 };
 
 type CycleWorkout = {
@@ -122,8 +128,11 @@ type Athlete = {
   role: Role;
 };
 
+
 const DAYS_PER_WEEK = 7;
 const ADD_DAYS_STEP = 30;
+const BLOCK_DAYS = 30;
+const blockStart = (day: number) => Math.floor((day - 1) / BLOCK_DAYS) * BLOCK_DAYS + 1;
 
 // ─────────────────────────────────────────────
 // Backend calls
@@ -147,6 +156,13 @@ async function updateCycle(
 
 async function deleteCycle(cycleId: number): Promise<void> {
   await api.delete(`/cycles/${cycleId}`);
+}
+async function setDefaultCycle(cycleId: number): Promise<TrainingCycle> {
+  return api.put<TrainingCycle>(`/cycles/${cycleId}/default`);
+}
+
+async function clearDefaultCycle(cycleId: number): Promise<TrainingCycle> {
+  return api.delete<TrainingCycle>(`/cycles/${cycleId}/default`);
 }
 
 async function fetchCycleWorkouts(
@@ -242,17 +258,69 @@ function extractMovementsForLog(sections: WorkoutSection[]): SectionForLog[] {
 //   - the selected day is always centred
 // ─────────────────────────────────────────────
 
+function BlockCard({
+  dir,
+  from,
+  to,
+  loading,
+  disabled,
+  onClick,
+}: {
+  dir: "prev" | "next";
+  from: number;
+  to: number;
+  loading: boolean;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      draggable={false}
+      aria-label={`Load days ${from} to ${to}`}
+      className="flex min-w-[84px] shrink-0 flex-col items-center justify-center rounded-2xl border border-dashed border-[#B4E3BD]/40 bg-[#B4E3BD]/5 px-3 py-3 text-[#B4E3BD] transition hover:border-[#B4E3BD] hover:bg-[#B4E3BD]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B4E3BD]/60 disabled:cursor-wait disabled:opacity-60"
+    >
+      {loading ? <Spinner /> : <Ico name={dir === "prev" ? "left" : "right"} size={16} />}
+      <span className="mt-1 text-[10px] font-semibold">{dir === "prev" ? "Previous" : "Next"}</span>
+      <span className="text-[10px] font-medium tabular-nums opacity-70">
+        {from}–{to}
+      </span>
+    </button>
+  );
+}
+
 function DaySlider({
-  count,
+  first,
+  last,
+  total,
   selected,
   programmed,
   onSelect,
+  onLoadPrev,
+  onLoadNext,
+  loadingDir,
   onAddDays,
+  onDayMenu,
+  menuDay,
 }: {
-  count: number;
+  /** Coaches only: right-click / long-press on a day */
+  onDayMenu?: (day: number, anchor: { x: number; y: number }) => void;
+  /** The day whose menu is open (gets a ring) */
+  menuDay?: number | null;
+
+  /** First / last day currently loaded */
+  first: number;
+  last: number;
+  /** Total days in the cycle */
+  total: number;
   selected: number;
   programmed: Set<number>;
   onSelect: (day: number) => void;
+  onLoadPrev: () => void;
+  onLoadNext: () => void;
+  loadingDir: "prev" | "next" | null;
   onAddDays?: () => void;
 }) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -261,6 +329,11 @@ function DaySlider({
   const suppressClick = useRef(false);
   const momentumRef = useRef<number | null>(null);
   const firstCenter = useRef(true);
+  const lastWidth = useRef(0);
+  const lastFirst = useRef(first);
+
+  const hasPrev = first > 1;
+  const hasNext = last < total;
 
   const updateEdges = useCallback(() => {
     const el = scrollerRef.current;
@@ -277,7 +350,69 @@ function DaySlider({
     }
   }, []);
 
-  // Edge state: on scroll, resize and when the number of days changes.
+  // Cards added BEFORE the current ones would push everything to the right and
+  // make the slider "jump". Keep the visible days where they are instead.
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    if (first < lastFirst.current) el.scrollLeft += el.scrollWidth - lastWidth.current;
+    lastFirst.current = first;
+    lastWidth.current = el.scrollWidth;
+  });
+
+
+  const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const longPressed = useRef(false);
+
+  const cancelPress = useCallback(() => {
+    if (pressRef.current) {
+      window.clearTimeout(pressRef.current.timer);
+      pressRef.current = null;
+    }
+  }, []);
+  useEffect(() => cancelPress, [cancelPress]);
+
+  /** Phones: hold a day for ~½ second. Scrolling or moving the finger cancels it. */
+  function startPress(e: React.PointerEvent<HTMLButtonElement>, day: number) {
+    longPressed.current = false;
+    if (!onDayMenu || e.pointerType === "mouse") return;
+    cancelPress();
+    const x = e.clientX;
+    const y = e.clientY;
+    pressRef.current = {
+      x,
+      y,
+      timer: window.setTimeout(() => {
+        pressRef.current = null;
+        longPressed.current = true;
+        navigator.vibrate?.(12);
+        onDayMenu(day, { x, y });
+      }, 450),
+    };
+  }
+
+  function movePress(e: React.PointerEvent) {
+    const p = pressRef.current;
+    if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10) cancelPress();
+  }
+
+  /** Desktop right-click, the keyboard menu key / Shift+F10, and Android's long-press event. */
+  function openMenuFromEvent(e: React.MouseEvent<HTMLButtonElement>, day: number) {
+    if (!onDayMenu) return;
+    e.preventDefault();
+    cancelPress();
+    if (longPressed.current) return; // our long-press already opened it
+    let x = e.clientX;
+    let y = e.clientY;
+    if (x === 0 && y === 0) {
+      const r = e.currentTarget.getBoundingClientRect(); // opened with the keyboard
+      x = r.left + r.width / 2;
+      y = r.bottom;
+    }
+    onDayMenu(day, { x, y });
+  }
+
+
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
@@ -289,9 +424,9 @@ function DaySlider({
       el.removeEventListener("scroll", updateEdges);
       ro?.disconnect();
     };
-  }, [updateEdges, count]);
+  }, [updateEdges, first, last]);
 
-  // Keep the selected day centred.
+  // Centre the selected day when it CHANGES (not when a block loads).
   useEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
@@ -300,16 +435,14 @@ function DaySlider({
     const left = card.offsetLeft - (scroller.clientWidth - card.offsetWidth) / 2;
     scroller.scrollTo({ left, behavior: firstCenter.current ? "auto" : "smooth" });
     firstCenter.current = false;
-  }, [selected, count]);
+  }, [selected]);
 
-  // Wheel → horizontal. Non-passive so we can preventDefault, but only when
-  // the slider can still move in that direction.
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
     function onWheel(e: WheelEvent) {
       if (!el) return;
-      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return; // already horizontal
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
       const max = el.scrollWidth - el.clientWidth;
       if (max <= 0) return;
       const goingRight = e.deltaY > 0;
@@ -338,7 +471,7 @@ function DaySlider({
     let moved = false;
     let lastX = startX;
     let lastT = performance.now();
-    let velocity = 0; // px per ms, in scrollLeft direction
+    let velocity = 0;
 
     const move = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
@@ -362,8 +495,6 @@ function DaySlider({
       if (!moved) return;
       suppressClick.current = true;
       setDragging(false);
-
-      // Only glide if the pointer was still moving when released.
       if (performance.now() - lastT > 80 || Math.abs(velocity) < 0.05) return;
       const step = () => {
         velocity *= 0.94;
@@ -402,43 +533,39 @@ function DaySlider({
     el.scrollBy({ left: dir * el.clientWidth * 0.7, behavior: "smooth" });
   }
 
+  // ← → move one day; at the edge of the loaded block the parent loads the next one.
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === "ArrowLeft") {
       e.preventDefault();
       onSelect(Math.max(1, selected - 1));
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
-      onSelect(Math.min(count, selected + 1));
+      onSelect(Math.min(total, selected + 1));
     }
   }
 
-  const days = useMemo(() => Array.from({ length: count }, (_, i) => i + 1), [count]);
+  const days = useMemo(() => Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => first + i), [first, last]);
 
   return (
     <div className="relative" onKeyDown={handleKeyDown}>
-      {/* Edge fades */}
       <span
         aria-hidden
-        className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-12 bg-gradient-to-r from-gray-950 to-transparent transition-opacity duration-200 ${
-          edges.left ? "opacity-100" : "opacity-0"
-        }`}
+        className={`pointer-events-none absolute inset-y-0 left-0 z-10 w-12 bg-gradient-to-r from-gray-950 to-transparent transition-opacity duration-200 ${edges.left ? "opacity-100" : "opacity-0"
+          }`}
       />
       <span
         aria-hidden
-        className={`pointer-events-none absolute inset-y-0 right-0 z-10 w-12 bg-gradient-to-l from-gray-950 to-transparent transition-opacity duration-200 ${
-          edges.right ? "opacity-100" : "opacity-0"
-        }`}
+        className={`pointer-events-none absolute inset-y-0 right-0 z-10 w-12 bg-gradient-to-l from-gray-950 to-transparent transition-opacity duration-200 ${edges.right ? "opacity-100" : "opacity-0"
+          }`}
       />
 
-      {/* Arrows (desktop) */}
       <button
         type="button"
         onClick={() => scrollByPage(-1)}
         aria-label="Scroll days left"
         tabIndex={-1}
-        className={`absolute left-1 top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-gray-900/95 text-gray-200 shadow-lg shadow-black/40 transition hover:border-[#B4E3BD]/60 hover:text-[#B4E3BD] sm:flex ${
-          edges.left ? "opacity-100" : "pointer-events-none opacity-0"
-        }`}
+        className={`absolute left-1 top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-gray-900/95 text-gray-200 shadow-lg shadow-black/40 transition hover:border-[#B4E3BD]/60 hover:text-[#B4E3BD] sm:flex ${edges.left ? "opacity-100" : "pointer-events-none opacity-0"
+          }`}
       >
         <Ico name="left" size={16} />
       </button>
@@ -447,9 +574,8 @@ function DaySlider({
         onClick={() => scrollByPage(1)}
         aria-label="Scroll days right"
         tabIndex={-1}
-        className={`absolute right-1 top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-gray-900/95 text-gray-200 shadow-lg shadow-black/40 transition hover:border-[#B4E3BD]/60 hover:text-[#B4E3BD] sm:flex ${
-          edges.right ? "opacity-100" : "pointer-events-none opacity-0"
-        }`}
+        className={`absolute right-1 top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-gray-900/95 text-gray-200 shadow-lg shadow-black/40 transition hover:border-[#B4E3BD]/60 hover:text-[#B4E3BD] sm:flex ${edges.right ? "opacity-100" : "pointer-events-none opacity-0"
+          }`}
       >
         <Ico name="right" size={16} />
       </button>
@@ -461,41 +587,72 @@ function DaySlider({
         aria-label="Cycle days"
         onPointerDown={handlePointerDown}
         onClickCapture={handleClickCapture}
-        className={`relative flex gap-2 overflow-x-auto overscroll-x-contain px-1 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
-          dragging ? "cursor-grabbing select-none" : "cursor-grab"
-        }`}
+        className={`relative flex gap-2 overflow-x-auto overscroll-x-contain px-1 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${dragging ? "cursor-grabbing select-none" : "cursor-grab"
+          }`}
       >
+        {/* Previous block — only when there is something before the loaded days */}
+        {hasPrev && (
+          <BlockCard
+            dir="prev"
+            from={Math.max(1, blockStart(first - 1))}
+            to={first - 1}
+            loading={loadingDir === "prev"}
+            disabled={loadingDir !== null}
+            onClick={onLoadPrev}
+          />
+        )}
+
         {days.map((day) => {
           const isSelected = day === selected;
           const hasWorkout = programmed.has(day);
           const week = Math.floor((day - 1) / DAYS_PER_WEEK) + 1;
           return (
             <button
+              onPointerDown={(e) => startPress(e, day)}
+              onPointerMove={movePress}
+              onPointerUp={cancelPress}
+              onPointerCancel={cancelPress}
+              onPointerLeave={cancelPress}
+              onContextMenu={(e) => openMenuFromEvent(e, day)}
+              onClick={() => {
+                if (longPressed.current) { longPressed.current = false; return; } // the lift after a long-press
+                onSelect(day);
+              }}
               key={day}
               type="button"
               data-day={day}
               draggable={false}
               aria-pressed={isSelected}
               aria-label={`Day ${day}${hasWorkout ? ", programmed" : ", empty"}`}
-              onClick={() => onSelect(day)}
-              className={`relative flex min-w-[68px] shrink-0 flex-col items-center rounded-2xl border px-3 py-3 text-center transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B4E3BD]/60 ${
-                isSelected
-                  ? "border-[#B4E3BD] bg-[#B4E3BD] text-black shadow-[0_8px_25px_rgba(180,227,189,0.18)]"
-                  : "border-gray-800 bg-gray-900/80 text-gray-300 hover:border-[#B4E3BD]/50 hover:bg-gray-800"
-              }`}
+              className={`relative flex min-w-[68px] shrink-0 flex-col items-center rounded-2xl border px-3 py-3 text-center transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B4E3BD]/60 ${isSelected
+                ? "border-[#B4E3BD] bg-[#B4E3BD] text-black shadow-[0_8px_25px_rgba(180,227,189,0.18)]"
+                : "border-gray-800 bg-gray-900/80 text-gray-300 hover:border-[#B4E3BD]/50 hover:bg-gray-800"
+                } ${onDayMenu ? "select-none [-webkit-touch-callout:none]" : ""} ${menuDay === day ? "ring-2 ring-[#B4E3BD]/50" : ""}`}
             >
               <span className="text-[10px] font-medium opacity-60">Wk {week}</span>
               <span className="mt-0.5 text-xl font-bold leading-none tabular-nums">{day}</span>
               <span
-                className={`mt-2 h-1.5 w-1.5 rounded-full ${
-                  hasWorkout ? (isSelected ? "bg-black/60" : "bg-[#B4E3BD]") : "bg-transparent ring-1 ring-inset ring-gray-700"
-                }`}
+                className={`mt-2 h-1.5 w-1.5 rounded-full ${hasWorkout ? (isSelected ? "bg-black/60" : "bg-[#B4E3BD]") : "bg-transparent ring-1 ring-inset ring-gray-700"
+                  }`}
               />
             </button>
           );
         })}
 
-        {onAddDays && (
+        {/* Next block — only when the cycle continues after the loaded days */}
+        {hasNext && (
+          <BlockCard
+            dir="next"
+            from={last + 1}
+            to={Math.min(total, blockStart(last + 1) + BLOCK_DAYS - 1)}
+            loading={loadingDir === "next"}
+            disabled={loadingDir !== null}
+            onClick={onLoadNext}
+          />
+        )}
+
+        {/* Coaches can lengthen the cycle — only offered at its very end */}
+        {!hasNext && onAddDays && (
           <button
             type="button"
             onClick={onAddDays}
@@ -536,11 +693,10 @@ function GhostButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
-        danger
-          ? "border-red-900/50 text-red-400/90 hover:border-red-500/60 hover:bg-red-950/30"
-          : "border-gray-800 text-gray-300 hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD]"
-      } ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${danger
+        ? "border-red-900/50 text-red-400/90 hover:border-red-500/60 hover:bg-red-950/30"
+        : "border-gray-800 text-gray-300 hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD]"
+        } ${className}`}
     >
       {children}
     </button>
@@ -697,11 +853,10 @@ function ToastView({ toast, onClose }: { toast: ToastData; onClose: () => void }
       <div
         role="status"
         aria-live="polite"
-        className={`pointer-events-auto flex max-w-md items-center gap-3 rounded-2xl border px-4 py-3 text-sm font-medium shadow-2xl shadow-black/50 backdrop-blur-xl animate-[fadeIn_0.2s_ease-out] ${
-          ok
-            ? "border-[#B4E3BD]/30 bg-[#0f1a13]/95 text-[#B4E3BD]"
-            : "border-red-900/60 bg-[#1c0f0f]/95 text-red-300"
-        }`}
+        className={`pointer-events-auto flex max-w-md items-center gap-3 rounded-2xl border px-4 py-3 text-sm font-medium shadow-2xl shadow-black/50 backdrop-blur-xl animate-[fadeIn_0.2s_ease-out] ${ok
+          ? "border-[#B4E3BD]/30 bg-[#0f1a13]/95 text-[#B4E3BD]"
+          : "border-red-900/60 bg-[#1c0f0f]/95 text-red-300"
+          }`}
       >
         <Ico name={ok ? "check" : "alert"} size={16} stroke={2.4} className="shrink-0" />
         <span className="min-w-0">{toast.text}</span>
@@ -1000,9 +1155,8 @@ function AthleteContextMenu({
           aria-haspopup="menu"
           aria-expanded={sub === "cycles"}
           onClick={() => setSub((cur) => (compact && cur === "cycles" ? null : "cycles"))}
-          className={`${parentBase} ${
-            sub === "cycles" ? "bg-white/5 text-white" : "text-gray-200 hover:bg-white/5 focus-visible:bg-white/5"
-          }`}
+          className={`${parentBase} ${sub === "cycles" ? "bg-white/5 text-white" : "text-gray-200 hover:bg-white/5 focus-visible:bg-white/5"
+            }`}
         >
           <Ico name="cycles" size={17} className="shrink-0 text-[#B4E3BD]" />
           <span className="min-w-0 flex-1">
@@ -1051,17 +1205,16 @@ function AthleteContextMenu({
                         disabled={busy !== null}
                         onClick={() => toggleCycle(c)}
                         title={on ? "Click to remove from this athlete" : "Assign to this athlete"}
-                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm outline-none transition disabled:cursor-wait ${
-                          on
-                            ? "bg-[#B4E3BD]/10 text-[#B4E3BD] hover:bg-[#B4E3BD]/15 focus-visible:bg-[#B4E3BD]/15"
-                            : "text-gray-200 hover:bg-white/5 focus-visible:bg-white/5"
-                        }`}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm outline-none transition disabled:cursor-wait ${on
+                          ? "bg-[#B4E3BD]/10 text-[#B4E3BD] hover:bg-[#B4E3BD]/15 focus-visible:bg-[#B4E3BD]/15"
+                          : "text-gray-200 hover:bg-white/5 focus-visible:bg-white/5"
+                          }`}
                       >
                         <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                           {isBusy ? <Spinner /> : on ? <Ico name="check" size={14} stroke={2.6} /> : null}
                         </span>
                         <span className="min-w-0 flex-1 truncate font-medium">{c.name}</span>
-                        <span className="shrink-0 text-[11px] text-gray-500">{c.day_count}d</span>
+                        <span className="shrink-0 text-[11px] text-gray-500">{c.is_default ? "Default" : `${c.day_count}d`}</span>
                       </button>
                     );
                   })}
@@ -1092,9 +1245,8 @@ function AthleteContextMenu({
           aria-haspopup="menu"
           aria-expanded={sub === "role"}
           onClick={() => setSub((cur) => (compact && cur === "role" ? null : "role"))}
-          className={`${parentBase} ${
-            sub === "role" ? "bg-white/5 text-white" : "text-gray-200 hover:bg-white/5 focus-visible:bg-white/5"
-          }`}
+          className={`${parentBase} ${sub === "role" ? "bg-white/5 text-white" : "text-gray-200 hover:bg-white/5 focus-visible:bg-white/5"
+            }`}
         >
           <Ico name="shield" size={17} className="shrink-0 text-[#B4E3BD]" />
           <span className="min-w-0 flex-1">
@@ -1129,9 +1281,8 @@ function AthleteContextMenu({
                     data-level="sub"
                     disabled={current || busy !== null}
                     onClick={() => changeRole(r)}
-                    className={`flex w-full items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-sm font-semibold outline-none transition disabled:cursor-default ${m.bg} ${m.text} ${m.border} ${
-                      current ? "" : m.hover
-                    }`}
+                    className={`flex w-full items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-sm font-semibold outline-none transition disabled:cursor-default ${m.bg} ${m.text} ${m.border} ${current ? "" : m.hover
+                      }`}
                   >
                     <span className={`h-2 w-2 shrink-0 rounded-full ${m.dot}`} />
                     <span className="min-w-0 flex-1">{m.label}</span>
@@ -1232,6 +1383,18 @@ export default function DashboardPage() {
   const [cycleRenaming, setCycleRenaming] = useState(false);
   const [cycleRenameValue, setCycleRenameValue] = useState("");
   const [confirmDeleteCycle, setConfirmDeleteCycle] = useState(false);
+  const [win, setWin] = useState({ from: 1, to: BLOCK_DAYS });        // days currently loaded
+  const [blockLoading, setBlockLoading] = useState<"prev" | "next" | null>(null);
+  const blockBusy = useRef(false);
+  const activeCycleRef = useRef<number | null>(null);
+  activeCycleRef.current = selectedCycleId;
+  const [confirmDefault, setConfirmDefault] = useState<TrainingCycle | null>(null);
+  const [defaultBusy, setDefaultBusy] = useState(false);
+  const [dayMenu, setDayMenu] = useState<{ day: number; x: number; y: number } | null>(null);
+  const [clipboard, setClipboard] = useState<DayClipboard | null>(null);
+  const [confirmDeleteDay, setConfirmDeleteDay] = useState<number | null>(null);
+  const [confirmPasteDay, setConfirmPasteDay] = useState<number | null>(null);
+  const [dayBusy, setDayBusy] = useState(false);
 
   const sortedCycles = useMemo(() => [...cycles].sort((a, b) => b.id - a.id), [cycles]);
   const selectedCycle = cycles.find((c) => c.id === selectedCycleId) ?? null;
@@ -1240,6 +1403,24 @@ export default function DashboardPage() {
     () => new Set(Object.keys(cycleWorkouts).map(Number)),
     [cycleWorkouts]
   );
+
+  // Keep the clipboard when the page is refreshed (this browser tab only).
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem("fd.dayClipboard");
+      if (raw) setClipboard(JSON.parse(raw));
+    } catch {
+      /* storage blocked or corrupt — start empty */
+    }
+  }, []);
+  useEffect(() => {
+    try {
+      if (clipboard) sessionStorage.setItem("fd.dayClipboard", JSON.stringify(clipboard));
+      else sessionStorage.removeItem("fd.dayClipboard");
+    } catch {
+      /* ignore */
+    }
+  }, [clipboard]);
 
   // Load cycles once (newest first, matching the order of the pills).
   useEffect(() => {
@@ -1252,9 +1433,9 @@ export default function DashboardPage() {
         if (cancelled) return;
         setCycles(data);
         if (data.length > 0) {
-          const newest = [...data].sort((a, b) => b.id - a.id)[0];
-          setSelectedCycleId(newest.id);
-          setCycleDayCount(newest.day_count);
+          const initial = data.find((c) => c.is_default) ?? [...data].sort((a, b) => b.id - a.id)[0];
+          setSelectedCycleId(initial.id);
+          setCycleDayCount(initial.day_count);
           setSelectedDayNumber(1);
         }
       } catch {
@@ -1272,11 +1453,13 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!selectedCycleId) return;
     let cancelled = false;
+    const to = Math.min(BLOCK_DAYS, cycleDayCount);
+    setWin({ from: 1, to });
     (async () => {
       setLoadingCycleWorkouts(true);
       setCycleLoadError(null);
       try {
-        const data = await fetchCycleWorkouts(selectedCycleId, 1, cycleDayCount);
+        const data = await fetchCycleWorkouts(selectedCycleId, 1, to);
         if (cancelled) return;
         const map: Record<number, CycleWorkout> = {};
         for (const w of data) map[w.day_number] = w;
@@ -1290,7 +1473,9 @@ export default function DashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedCycleId, cycleDayCount]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCycleId]);
+
 
   function handleLogout() {
     clearTokens();
@@ -1306,9 +1491,10 @@ export default function DashboardPage() {
   const [sectionBuilderOpen, setSectionBuilderOpen] = useState(false);
   const [editingSection, setEditingSection] = useState<StructuredSection | null>(null);
   const [logModalOpen, setLogModalOpen] = useState(false);
-  const [logsViewerOpen, setLogsViewerOpen] = useState(false);
+  const [cycleAthletesModalOpen, setCycleAthletesModalOpen] = useState(false);
   const [confirmRemoveSection, setConfirmRemoveSection] = useState<string | null>(null);
   const [confirmDeleteWorkout, setConfirmDeleteWorkout] = useState(false);
+  const [appendOpen, setAppendOpen] = useState(false);
 
   function cancelEditing() {
     setIsEditing(false);
@@ -1356,10 +1542,10 @@ export default function DashboardPage() {
     setDraft(
       selectedCycleWorkout
         ? {
-            title: selectedCycleWorkout.title,
-            coachName: selectedCycleWorkout.coach_name ?? undefined,
-            sections: JSON.parse(JSON.stringify(selectedCycleWorkout.sections)),
-          }
+          title: selectedCycleWorkout.title,
+          coachName: selectedCycleWorkout.coach_name ?? undefined,
+          sections: JSON.parse(JSON.stringify(selectedCycleWorkout.sections)),
+        }
         : { title: "", coachName: undefined, sections: [] }
     );
     setIsEditing(true);
@@ -1406,6 +1592,48 @@ export default function DashboardPage() {
   }
 
   // ─── Cycle actions ────────────────────────────────────────────────
+
+  /** Load the previous / next 30-day block and merge it in. Returns true on success. */
+  async function loadBlock(direction: "prev" | "next", totalOverride?: number): Promise<boolean> {
+    if (!selectedCycleId || blockBusy.current) return false;
+    const total = totalOverride ?? cycleDayCount;
+    let from: number;
+    let to: number;
+    if (direction === "next") {
+      if (win.to >= total) return false;
+      from = win.to + 1;
+      to = Math.min(total, blockStart(from) + BLOCK_DAYS - 1);
+    } else {
+      if (win.from <= 1) return false;
+      to = win.from - 1;
+      from = Math.max(1, blockStart(to));
+    }
+
+    const cycleId = selectedCycleId;
+    blockBusy.current = true;
+    setBlockLoading(direction);
+    setCycleError(null);
+    try {
+      const data = await fetchCycleWorkouts(cycleId, from, to);
+      if (activeCycleRef.current !== cycleId) return false; // user switched cycles meanwhile
+      setCycleWorkouts((prev) => {
+        const next = { ...prev };
+        for (const w of data) next[w.day_number] = w;
+        return next;
+      });
+      setWin((prev) => (direction === "next" ? { ...prev, to } : { ...prev, from }));
+      return true;
+    } catch (err) {
+      if (activeCycleRef.current === cycleId) {
+        setCycleError(getErrorMessage(err, `Could not load days ${from}–${to}.`));
+      }
+      return false;
+    } finally {
+      blockBusy.current = false;
+      setBlockLoading(null);
+    }
+  }
+
   function handleSelectCycle(cycle: TrainingCycle) {
     if (cycle.id === selectedCycleId) return;
     setSelectedCycleId(cycle.id);
@@ -1417,8 +1645,16 @@ export default function DashboardPage() {
     cancelEditing();
   }
 
-  function handleSelectDay(day: number) {
-    if (day === selectedDayNumber) return;
+
+  async function handleSelectDay(day: number) {
+    if (day === selectedDayNumber || day < 1 || day > cycleDayCount) return;
+    // Stepping past the loaded days (arrows / ← →) loads that block first, so the
+    // day never shows "no workout" just because it was not fetched yet.
+    if (day > win.to) {
+      if (!(await loadBlock("next"))) return;
+    } else if (day < win.from) {
+      if (!(await loadBlock("prev"))) return;
+    }
     setSelectedDayNumber(day);
     cancelEditing();
   }
@@ -1483,16 +1719,220 @@ export default function DashboardPage() {
   async function handleAddDays() {
     if (!selectedCycle) return;
     setCycleError(null);
+    const wasAtEnd = win.to >= selectedCycle.day_count;
     try {
       const updated = await updateCycle(selectedCycle.id, {
-        day_count: selectedCycle.day_count + ADD_DAYS_STEP,
+        day_count: Math.min(selectedCycle.day_count + ADD_DAYS_STEP, 999),
       });
+      if (updated.day_count === selectedCycle.day_count) {
+        notify("error", "A cycle can have at most 999 days.");
+        return;
+      }
       setCycleDayCount(updated.day_count);
       setCycles((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      // The coach was looking at the end — show the new block right away.
+      if (wasAtEnd) await loadBlock("next", updated.day_count);
     } catch (err) {
       setCycleError(getErrorMessage(err, "Could not add days."));
     }
   }
+
+  async function handleRemoveDays() {
+    if (!selectedCycle) return;
+    setCycleError(null);
+    const newCount = Math.max(BLOCK_DAYS, selectedCycle.day_count - ADD_DAYS_STEP);
+    if (newCount >= selectedCycle.day_count) return;
+    try {
+      const updated = await updateCycle(selectedCycle.id, { day_count: newCount });
+      setCycleDayCount(updated.day_count);
+      setCycles((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+
+      const nextSelected = Math.min(selectedDayNumber, newCount);
+      setSelectedDayNumber(nextSelected);
+
+      // The loaded window reaches past the new end → reload the block around the selected day.
+      if (win.to > newCount) {
+        const from = blockStart(nextSelected);
+        const to = Math.min(newCount, from + BLOCK_DAYS - 1);
+        const data = await fetchCycleWorkouts(selectedCycle.id, from, to);
+        if (activeCycleRef.current !== selectedCycle.id) return;
+        const map: Record<number, CycleWorkout> = {};
+        for (const w of data) map[w.day_number] = w;
+        setCycleWorkouts(map);
+        setWin({ from, to });
+      }
+    } catch (err) {
+      setCycleError(getErrorMessage(err, "Could not remove days."));
+    }
+  }
+
+
+  async function handleConfirmDefault() {
+    if (!confirmDefault) return;
+    const cycle = confirmDefault;
+    const making = !cycle.is_default;
+    setConfirmDefault(null);
+    setDefaultBusy(true);
+    setCycleError(null);
+    try {
+      if (making) await setDefaultCycle(cycle.id);
+      else await clearDefaultCycle(cycle.id);
+      // Only one default can exist: making one clears every other.
+      setCycles((prev) =>
+        prev.map((c) => ({ ...c, is_default: making ? c.id === cycle.id : c.id === cycle.id ? false : c.is_default }))
+      );
+      notify(
+        "success",
+        making
+          ? `“${cycle.name}” is now the default cycle for everyone`
+          : `“${cycle.name}” is no longer the default cycle`
+      );
+    } catch (err) {
+      notify("error", getErrorMessage(err, "Could not change the default cycle."));
+    } finally {
+      setDefaultBusy(false);
+    }
+  }
+
+  function openDayMenu(day: number, anchor: { x: number; y: number }) {
+    if (!isCoach || isEditing || dayBusy) return;
+    setDayMenu({ day, x: anchor.x, y: anchor.y });
+  }
+
+  function handleCopyDay(day: number) {
+    const w = cycleWorkouts[day];
+    if (!w || !selectedCycle) return;
+    setClipboard({
+      title: w.title,
+      coachName: w.coach_name,
+      sections: JSON.parse(JSON.stringify(w.sections)), // independent copy
+      fromCycleName: selectedCycle.name,
+      fromDay: day,
+    });
+    notify("success", `Copied day ${day} — “${w.title}”`);
+  }
+
+  async function pasteDay(day: number) {
+    if (!clipboard || !selectedCycleId || dayBusy) return;
+    const cycleId = selectedCycleId;
+    setDayBusy(true);
+    try {
+      const saved = await persistCycleWorkout(cycleId, day, {
+        title: clipboard.title,
+        coachName: clipboard.coachName ?? undefined,
+        sections: clipboard.sections,
+      });
+      if (activeCycleRef.current !== cycleId) return; // switched cycles meanwhile
+      setCycleWorkouts((prev) => ({ ...prev, [saved.day_number]: saved }));
+      notify("success", `Pasted “${clipboard.title}” into day ${day}`);
+    } catch (err) {
+      notify("error", getErrorMessage(err, "Could not paste the workout."));
+    } finally {
+      setDayBusy(false);
+    }
+  }
+
+  /** Replacing an existing workout asks first; an empty day is filled right away. */
+  function handlePasteDay(day: number) {
+    if (cycleWorkouts[day]) setConfirmPasteDay(day);
+    else pasteDay(day);
+  }
+
+  /** After days shifted on the server, reload the loaded days so the slider matches. */
+  async function reloadAfterShift(cycleId: number, newCount: number, toDelta: number): Promise<boolean> {
+    blockBusy.current = true; // a block card can't be clicked mid-refresh
+    try {
+      const from = Math.min(win.from, blockStart(newCount));
+      const to = Math.min(newCount, Math.max(from, win.to + toDelta));
+      const data = await fetchCycleWorkouts(cycleId, from, to);
+      if (activeCycleRef.current !== cycleId) return false;
+      const map: Record<number, CycleWorkout> = {};
+      for (const w of data) map[w.day_number] = w;
+      setCycleWorkouts(map);
+      setWin({ from, to });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      blockBusy.current = false;
+    }
+  }
+
+  async function handleInsertDay(day: number) {
+    if (!selectedCycleId || dayBusy) return;
+    const cycleId = selectedCycleId;
+    setDayBusy(true);
+    setCycleError(null);
+    try {
+      const updated = await api.post<TrainingCycle>(`/cycles/${cycleId}/days/${day}/insert-after`);
+      if (activeCycleRef.current !== cycleId) return;
+      setCycles((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setCycleDayCount(updated.day_count);
+      const ok = await reloadAfterShift(cycleId, updated.day_count, +1);
+      setSelectedDayNumber(day + 1);
+      notify(
+        ok ? "success" : "error",
+        ok
+          ? `Added an empty day ${day + 1}. Later days moved forward by one.`
+          : "The day was added, but the view couldn't refresh. Please reload the page."
+      );
+    } catch (err) {
+      notify("error", getErrorMessage(err, "Could not add a day."));
+    } finally {
+      setDayBusy(false);
+    }
+  }
+
+  async function executeDeleteDay() {
+    const day = confirmDeleteDay;
+    setConfirmDeleteDay(null);
+    if (day === null || !selectedCycleId || dayBusy) return;
+    const cycleId = selectedCycleId;
+    setDayBusy(true);
+    setCycleError(null);
+    try {
+      const updated = await api.post<TrainingCycle>(`/cycles/${cycleId}/days/${day}/remove-day`);
+      if (activeCycleRef.current !== cycleId) return;
+      setCycles((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setCycleDayCount(updated.day_count);
+      const ok = await reloadAfterShift(cycleId, updated.day_count, 0);
+      // Keep looking at the same workout: days after the deleted one moved back by one.
+      const nextSelected = selectedDayNumber > day ? selectedDayNumber - 1 : selectedDayNumber;
+      setSelectedDayNumber(Math.max(1, Math.min(nextSelected, updated.day_count)));
+      notify(
+        ok ? "success" : "error",
+        ok
+          ? `Deleted day ${day}. Later days moved back by one.`
+          : "The day was deleted, but the view couldn't refresh. Please reload the page."
+      );
+    } catch (err) {
+      notify("error", getErrorMessage(err, "Could not delete the day."));
+    } finally {
+      setDayBusy(false);
+    }
+  }
+
+  async function handleAppended(res: AppendResult, sourceName: string) {
+    const targetId = res.cycle.id;
+    // Was the coach looking at the end of the cycle? (read BEFORE the state updates below)
+    const wasAtEnd = selectedCycleId === targetId && win.to >= (selectedCycle?.day_count ?? 0);
+
+    setCycles((prev) => prev.map((c) => (c.id === targetId ? { ...c, ...res.cycle } : c)));
+    if (selectedCycleId === targetId) setCycleDayCount(res.cycle.day_count);
+
+    notify(
+      "success",
+      `Added “${sourceName}” to days ${res.first_new_day}–${res.last_new_day} (${res.copied_workouts} ${res.copied_workouts === 1 ? "workout" : "workouts"
+      } copied)${wasAtEnd ? "" : ". Use the “Next” card on the slider to reach them."}`
+    );
+
+    // At the end of the cycle: load the new block and jump to the first new day.
+    if (wasAtEnd) {
+      const ok = await loadBlock("next", res.cycle.day_count);
+      if (ok && !isEditing) setSelectedDayNumber(res.first_new_day);
+    }
+  }
+
 
   // ─── Athletes view ────────────────────────────────────────────────
   const [athleteQuery, setAthleteQuery] = useState("");
@@ -1600,9 +2040,8 @@ export default function DashboardPage() {
           <div onClick={() => setSidebarOpen(false)} className="fixed inset-0 z-40 bg-black/60 lg:hidden" />
         )}
         <aside
-          className={`fixed left-0 top-20 z-50 h-[calc(100vh-5rem)] w-64 border-r border-white/5 bg-gray-950 transition-transform duration-300 lg:sticky lg:z-auto lg:bg-gray-950/95 ${
-            sidebarOpen ? "translate-x-0" : "-translate-x-full"
-          } lg:translate-x-0`}
+          className={`fixed left-0 top-20 z-50 h-[calc(100vh-5rem)] w-64 border-r border-white/5 bg-gray-950 transition-transform duration-300 lg:sticky lg:z-auto lg:bg-gray-950/95 ${sidebarOpen ? "translate-x-0" : "-translate-x-full"
+            } lg:translate-x-0`}
         >
           <div className="flex h-full flex-col overflow-y-auto">
             <div className="flex items-center gap-3 border-b border-white/5 px-5 py-5">
@@ -1626,11 +2065,10 @@ export default function DashboardPage() {
                     type="button"
                     onClick={() => goTo(item.id)}
                     aria-current={active ? "page" : undefined}
-                    className={`relative flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-sm font-semibold transition-colors ${
-                      active
-                        ? "bg-[#B4E3BD]/10 text-[#B4E3BD]"
-                        : "text-gray-400 hover:bg-white/5 hover:text-white"
-                    }`}
+                    className={`relative flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left text-sm font-semibold transition-colors ${active
+                      ? "bg-[#B4E3BD]/10 text-[#B4E3BD]"
+                      : "text-gray-400 hover:bg-white/5 hover:text-white"
+                      }`}
                   >
                     {active && (
                       <span className="absolute inset-y-2 start-0 w-1 rounded-full bg-[#B4E3BD]" />
@@ -1665,8 +2103,8 @@ export default function DashboardPage() {
     const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
     const memberSince = currentUser.created_at
       ? new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" }).format(
-          new Date(currentUser.created_at)
-        )
+        new Date(currentUser.created_at)
+      )
       : "—";
     const newestCycle = sortedCycles[0] ?? null;
 
@@ -1786,9 +2224,8 @@ export default function DashboardPage() {
                       type="button"
                       onClick={() => selectRoleChip(c.value)}
                       aria-pressed={on}
-                      className={`rounded-full border px-4 py-1.5 text-xs font-semibold transition ${
-                        on ? c.active : "border-gray-800 bg-gray-900/60 text-gray-400 hover:border-gray-600 hover:text-white"
-                      }`}
+                      className={`rounded-full border px-4 py-1.5 text-xs font-semibold transition ${on ? c.active : "border-gray-800 bg-gray-900/60 text-gray-400 hover:border-gray-600 hover:text-white"
+                        }`}
                     >
                       {c.label}
                     </button>
@@ -1833,11 +2270,10 @@ export default function DashboardPage() {
                         <div
                           key={a.id}
                           onContextMenu={(e) => handleRowContextMenu(e, a)}
-                          className={`group flex items-center rounded-2xl border transition ${
-                            open
-                              ? "border-[#B4E3BD]/60 bg-gray-900"
-                              : "border-gray-800 bg-gray-900/60 hover:border-[#B4E3BD]/40 hover:bg-gray-900"
-                          }`}
+                          className={`group flex items-center rounded-2xl border transition ${open
+                            ? "border-[#B4E3BD]/60 bg-gray-900"
+                            : "border-gray-800 bg-gray-900/60 hover:border-[#B4E3BD]/40 hover:bg-gray-900"
+                            }`}
                         >
                           <button
                             type="button"
@@ -1873,11 +2309,10 @@ export default function DashboardPage() {
                             aria-label={`Actions for ${a.full_name || a.username}`}
                             aria-haspopup="menu"
                             aria-expanded={open}
-                            className={`me-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full outline-none transition focus-visible:ring-2 focus-visible:ring-[#B4E3BD]/50 ${
-                              open
-                                ? "bg-[#B4E3BD]/15 text-[#B4E3BD]"
-                                : "text-gray-500 hover:bg-white/5 hover:text-white"
-                            }`}
+                            className={`me-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-full outline-none transition focus-visible:ring-2 focus-visible:ring-[#B4E3BD]/50 ${open
+                              ? "bg-[#B4E3BD]/15 text-[#B4E3BD]"
+                              : "text-gray-500 hover:bg-white/5 hover:text-white"
+                              }`}
                           >
                             <Ico name="more" size={18} stroke={3} />
                           </button>
@@ -1934,23 +2369,26 @@ export default function DashboardPage() {
           </button>
         </div>
 
-        {!isEditing && !loadingCycleWorkouts && selectedCycleWorkout && (
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {!isEditing && !loadingCycleWorkouts && selectedCycleWorkout && (
             <PrimaryButton onClick={() => setLogModalOpen(true)} className="!px-4 !py-1.5 !text-xs">
               <Ico name="clipboard" size={14} />
               Log workout
             </PrimaryButton>
-            {isCoach && (
-              <GhostButton onClick={() => setLogsViewerOpen(true)}>Show logs</GhostButton>
-            )}
-            {isCoach && (
-              <GhostButton onClick={startCycleEditing}>
-                <Ico name="pencil" size={13} />
-                Edit
-              </GhostButton>
-            )}
-          </div>
-        )}
+          )}
+          {isCoach && !isEditing && (
+            <GhostButton onClick={() => setCycleAthletesModalOpen(true)}>
+              <Ico name="athletes" size={13} />
+              Athletes
+            </GhostButton>
+          )}
+          {isCoach && !isEditing && !loadingCycleWorkouts && selectedCycleWorkout && (
+            <GhostButton onClick={startCycleEditing}>
+              <Ico name="pencil" size={13} />
+              Edit
+            </GhostButton>
+          )}
+        </div>
       </div>
     );
 
@@ -2150,7 +2588,8 @@ export default function DashboardPage() {
 
   function renderTrainingCyclesView() {
     const programmedCount = programmedDays.size;
-    const progress = cycleDayCount > 0 ? Math.min(100, Math.round((programmedCount / cycleDayCount) * 100)) : 0;
+    const loadedDays = win.to - win.from + 1;
+    const progress = loadedDays > 0 ? Math.min(100, Math.round((programmedCount / loadedDays) * 100)) : 0;
 
     return (
       <div className="px-5 py-8 sm:px-8 sm:py-10">
@@ -2183,12 +2622,14 @@ export default function DashboardPage() {
                     type="button"
                     onClick={() => handleSelectCycle(cycle)}
                     aria-pressed={active}
-                    className={`flex max-w-[220px] items-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold transition-all ${
-                      active
-                        ? "border-[#B4E3BD] bg-[#B4E3BD] text-black"
-                        : "border-gray-800 bg-gray-900/80 text-gray-300 hover:border-[#B4E3BD]/50 hover:text-white"
-                    }`}
+                    className={`flex max-w-[220px] items-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold transition-all ${active
+                      ? "border-[#B4E3BD] bg-[#B4E3BD] text-black"
+                      : "border-gray-800 bg-gray-900/80 text-gray-300 hover:border-[#B4E3BD]/50 hover:text-white"
+                      }`}
                   >
+                    {cycle.is_default && (
+                      <Ico name="star" size={12} className={active ? "text-black/70" : "text-[#B4E3BD]"} />
+                    )}
                     <span className="truncate">{cycle.name}</span>
                     <span className={`shrink-0 text-[11px] font-medium ${active ? "text-black/60" : "text-gray-500"}`}>
                       {cycle.day_count}d
@@ -2274,6 +2715,7 @@ export default function DashboardPage() {
 
           {selectedCycle && (
             <>
+
               {/* Cycle summary */}
               <div className="mb-4 rounded-3xl border border-gray-800 bg-gray-900/60 p-5 sm:p-6">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2297,13 +2739,30 @@ export default function DashboardPage() {
                         >
                           Save
                         </PrimaryButton>
-                        <GhostButton onClick={() => setCycleRenaming(false)}>Cancel</GhostButton>
+                        <GhostButton onClick={() => setCycleRenaming(false)}>
+                          Cancel
+                        </GhostButton>
                       </div>
                     ) : (
-                      <h2 className="truncate text-xl font-bold text-white">{selectedCycle.name}</h2>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="truncate text-xl font-bold text-white">
+                          {selectedCycle.name}
+                        </h2>
+
+                        {selectedCycle.is_default && (
+                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#B4E3BD]/30 bg-[#B4E3BD]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#B4E3BD]">
+                            <Ico name="star" size={11} />
+                            Default · everyone
+                          </span>
+                        )}
+                      </div>
                     )}
+
                     <p className="mt-1 text-sm text-gray-500">
-                      {programmedCount} of {cycleDayCount} days programmed
+                      {programmedCount} of {win.to - win.from + 1} days programmed
+                      {cycleDayCount > win.to - win.from + 1
+                        ? ` (days ${win.from}–${win.to} of ${cycleDayCount})`
+                        : ""}
                     </p>
                   </div>
 
@@ -2318,19 +2777,41 @@ export default function DashboardPage() {
                         <Ico name="pencil" size={13} />
                         Rename
                       </GhostButton>
+
                       <GhostButton onClick={handleAddDays}>
                         <Ico name="plus" size={13} />
                         {ADD_DAYS_STEP} days
                       </GhostButton>
+
+                      <GhostButton onClick={handleRemoveDays}>
+                        <Ico name="down" size={13} />
+                        {ADD_DAYS_STEP} days
+                      </GhostButton>
+
                       <GhostButton danger onClick={() => setConfirmDeleteCycle(true)}>
                         <Ico name="trash" size={13} />
                         Delete
                       </GhostButton>
+
+                      <GhostButton onClick={() => setConfirmDefault(selectedCycle)} disabled={defaultBusy}>
+                        <Ico name="star" size={13} />
+                        {selectedCycle.is_default ? "Remove default" : "Make default"}
+                      </GhostButton>
+
+                      {cycles.length > 1 && (
+                        <GhostButton onClick={() => setAppendOpen(true)}>
+                          <Ico name="layers" size={13} />
+                          Append cycle
+                        </GhostButton>
+                      )}
                     </div>
                   )}
                 </div>
 
-                <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-gray-800" aria-hidden>
+                <div
+                  className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-gray-800"
+                  aria-hidden
+                >
                   <div
                     className="h-full rounded-full bg-[#B4E3BD] transition-all duration-500"
                     style={{ width: `${progress}%` }}
@@ -2338,16 +2819,49 @@ export default function DashboardPage() {
                 </div>
               </div>
 
+
               {/* Day slider */}
               <div className="mb-6">
                 <DaySlider
-                  count={cycleDayCount}
+                  key={selectedCycle.id}
+                  first={win.from}
+                  last={win.to}
+                  total={cycleDayCount}
                   selected={selectedDayNumber}
                   programmed={programmedDays}
                   onSelect={handleSelectDay}
+                  onLoadPrev={() => loadBlock("prev")}
+                  onLoadNext={() => loadBlock("next")}
+                  loadingDir={blockLoading}
                   onAddDays={isCoach ? handleAddDays : undefined}
+                  onDayMenu={isCoach ? openDayMenu : undefined}
+                  menuDay={dayMenu?.day ?? null}
                 />
               </div>
+              {isCoach && (
+                <div className="-mt-3 mb-5 space-y-2">
+                  {clipboard && (
+                    <div className="flex items-center gap-2 rounded-2xl border border-[#B4E3BD]/20 bg-[#B4E3BD]/5 px-3.5 py-2 text-xs text-gray-300">
+                      <Ico name="copy" size={13} className="shrink-0 text-[#B4E3BD]" />
+                      <span className="min-w-0 flex-1 truncate">
+                        Copied: <span className="font-semibold text-white">{clipboard.title}</span>
+                        {" · "}{clipboard.fromCycleName}, day {clipboard.fromDay}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setClipboard(null)}
+                        aria-label="Clear copied day"
+                        className="shrink-0 rounded-full p-1 text-gray-500 transition hover:text-white"
+                      >
+                        <Ico name="x" size={12} />
+                      </button>
+                    </div>
+                  )}
+                  <p className="px-1 text-[11px] text-gray-600">
+                    Right-click a day (or hold it on your phone) to add, delete, copy or paste.
+                  </p>
+                </div>
+              )}
 
               {renderWorkoutArea()}
             </>
@@ -2419,12 +2933,22 @@ export default function DashboardPage() {
         workoutId={selectedCycleWorkout?.id}
         sections={selectedCycleWorkout ? extractMovementsForLog(selectedCycleWorkout.sections) : []}
       />
-      {isCoach && (
-        <WorkoutLogsViewer
-          open={logsViewerOpen}
-          onClose={() => setLogsViewerOpen(false)}
-          workoutId={selectedCycleWorkout?.id}
-          sections={selectedCycleWorkout?.sections}
+      {isCoach && selectedCycle && (
+        <CycleAthletesModal
+          open={cycleAthletesModalOpen}
+          onClose={() => setCycleAthletesModalOpen(false)}
+          cycleId={selectedCycle.id}
+          cycleName={selectedCycle.name}
+          preferredDay={selectedDayNumber}
+        />
+      )}
+      {isCoach && selectedCycle && (
+        <AppendCycleModal
+          open={appendOpen}
+          onClose={() => setAppendOpen(false)}
+          target={selectedCycle}
+          cycles={cycles}
+          onDone={handleAppended}
         />
       )}
       <WorkoutSectionModal
@@ -2460,6 +2984,75 @@ export default function DashboardPage() {
         confirmLabel="Delete cycle"
         onConfirm={handleDeleteCycle}
         onCancel={() => setConfirmDeleteCycle(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmDefault !== null}
+        title={confirmDefault?.is_default ? "Remove default cycle" : "Make default cycle"}
+        message={
+          confirmDefault?.is_default
+            ? `“${confirmDefault.name}” will stop being shown to every athlete automatically. Athletes it was manually assigned to keep it.`
+            : `Every athlete will see “${confirmDefault?.name ?? ""}” without being assigned.${cycles.find((c) => c.is_default && c.id !== confirmDefault?.id)
+              ? ` It replaces “${cycles.find((c) => c.is_default)?.name}” as the default.`
+              : ""
+            }`
+        }
+        confirmLabel={confirmDefault?.is_default ? "Remove default" : "Make default"}
+        onConfirm={handleConfirmDefault}
+        onCancel={() => setConfirmDefault(null)}
+      />
+
+      {dayMenu && isCoach && selectedCycle && (
+        <DayContextMenu
+          key={`${dayMenu.day}-${dayMenu.x}-${dayMenu.y}`}
+          day={dayMenu.day}
+          anchor={{ x: dayMenu.x, y: dayMenu.y }}
+          cycleName={selectedCycle.name}
+          dayCount={cycleDayCount}
+          maxDays={999}
+          hasWorkout={!!cycleWorkouts[dayMenu.day]}
+          workoutTitle={cycleWorkouts[dayMenu.day]?.title ?? null}
+          clipboard={clipboard}
+          busy={dayBusy}
+          onClose={() => setDayMenu(null)}
+          onInsert={() => { const d = dayMenu.day; setDayMenu(null); handleInsertDay(d); }}
+          onCopy={() => { const d = dayMenu.day; setDayMenu(null); handleCopyDay(d); }}
+          onPaste={() => { const d = dayMenu.day; setDayMenu(null); handlePasteDay(d); }}
+          onDelete={() => { const d = dayMenu.day; setDayMenu(null); setConfirmDeleteDay(d); }}
+        />
+      )}
+
+      <ConfirmDialog
+        open={confirmDeleteDay !== null}
+        title="Delete day"
+        message={
+          confirmDeleteDay === null
+            ? ""
+            : `Delete day ${confirmDeleteDay}${cycleWorkouts[confirmDeleteDay] ? ` (“${cycleWorkouts[confirmDeleteDay].title}”)` : ""
+            }? ${confirmDeleteDay < cycleDayCount
+              ? `Day ${confirmDeleteDay + 1} becomes day ${confirmDeleteDay}, and every later day moves back by one. `
+              : ""
+            }${cycleWorkouts[confirmDeleteDay]
+              ? "The workout and the athletes' logs and comments on it are permanently deleted. "
+              : ""
+            }This cannot be undone.`
+        }
+        confirmLabel="Delete day"
+        onConfirm={executeDeleteDay}
+        onCancel={() => setConfirmDeleteDay(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmPasteDay !== null}
+        title="Replace workout"
+        message={
+          confirmPasteDay === null
+            ? ""
+            : `Day ${confirmPasteDay} already has “${cycleWorkouts[confirmPasteDay]?.title ?? "a workout"}”. Replace it with “${clipboard?.title ?? ""}”?`
+        }
+        confirmLabel="Replace"
+        onConfirm={() => { const d = confirmPasteDay; setConfirmPasteDay(null); if (d !== null) pasteDay(d); }}
+        onCancel={() => setConfirmPasteDay(null)}
       />
 
       {menu && currentUser && (
