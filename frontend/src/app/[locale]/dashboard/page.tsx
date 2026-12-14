@@ -87,7 +87,7 @@ function Ico({
 // Types
 // ─────────────────────────────────────────────
 
-type DashboardView = "home" | "athletes" | "training-cycles";
+type DashboardView = "home" | "athletes" | "training-cycles" | "notifications";
 
 type WorkoutSection = {
   id: string;
@@ -2023,6 +2023,7 @@ export default function DashboardPage() {
     { id: "home", icon: "home", label: "Home" },
     { id: "training-cycles", icon: "cycles", label: "Training cycles" },
     ...(isCoach ? [{ id: "athletes" as const, icon: "athletes" as const, label: "Athletes" }] : []),
+    { id: "notifications", icon: "home", label: "Notifications" }
   ];
   const viewTitle = navItems.find((n) => n.id === dashboardView)?.label ?? "Dashboard";
 
@@ -2871,6 +2872,7 @@ export default function DashboardPage() {
     );
   }
 
+
   // Still checking the session, or we're mid-redirect to /login.
   if (!authChecked || !currentUser) {
     return (
@@ -2903,6 +2905,7 @@ export default function DashboardPage() {
         {dashboardView === "home" && renderHomeView()}
         {dashboardView === "athletes" && renderAthletesView()}
         {dashboardView === "training-cycles" && renderTrainingCyclesView()}
+        {/* {dashboardView === "notifications" && renderNotificationsView()} */}
       </div>
 
       {/* ───── Modals ────────────────────────────────────────────────── */}

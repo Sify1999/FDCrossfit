@@ -291,12 +291,12 @@ export default function CycleAthletesModal({ open, onClose, cycleId, cycleName, 
   const firstLoad = listLoading && !listLoaded;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/70 sm:items-center sm:p-4" onClick={onClose}>
       <div
         role="dialog"
         aria-modal="true"
         aria-label={selected ? `${detailName}'s logs` : "Cycle athletes"}
-        className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-[#B4E3BD]/20 bg-gray-900"
+        className="flex h-[100dvh] w-full max-w-2xl flex-col overflow-hidden bg-gray-900 sm:h-auto sm:max-h-[85vh] sm:rounded-3xl sm:border sm:border-[#B4E3BD]/20"
         onClick={(e) => e.stopPropagation()}
       >
         {/* ───── Header ───── */}
@@ -532,7 +532,7 @@ export default function CycleAthletesModal({ open, onClose, cycleId, cycleName, 
                               {(section.rpe || section.effort || section.zone) && (
                                 <div className="mt-1.5 flex flex-wrap gap-2 text-[10px] text-gray-500">
                                   {section.rpe && (
-                                    <span className="rounded-md border border-gray-800/60 bg-gray-950/60 px-2 py-0.5">RPE: {section.rpe}</span>
+                                    <span className="rounded-md border border-gray-800/60 bg-gray-950/60 px-2 py-0.5">RPE: {section.rpe}{/^([1-9]|10)$/.test(section.rpe) ? "/10" : ""}</span>
                                   )}
                                   {section.effort && (
                                     <span className="rounded-md border border-gray-800/60 bg-gray-950/60 px-2 py-0.5">Effort: {section.effort}</span>

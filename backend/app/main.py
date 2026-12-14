@@ -1,12 +1,13 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.core.config import get_settings
+from app.core.cycle_access import guard_cycles, guard_workout_writes
 from app.routers import (
     athlete_records,
     auth,
@@ -15,6 +16,7 @@ from app.routers import (
     competition_schedule,
     competition_standings,
     complexes,
+    cycle_assignments,
     health,
     movements,
     section_templates,
@@ -22,7 +24,6 @@ from app.routers import (
     users,
     workout_logs,
     workouts,
-    cycle_assignments
 )
 
 settings = get_settings()
@@ -33,11 +34,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
 
-app = FastAPI(
-    title="FD Crossfit API",
-    version="0.1.0",
-    lifespan=lifespan,
-)
+app = FastAPI(title="FD Crossfit API", version="0.1.0", lifespan=lifespan)
 
 # ─── CORS ─────────────────────────────────────────────────────────────
 allowed_origins = [settings.FRONTEND_URL]
@@ -102,21 +99,23 @@ app.add_middleware(RequestSizeLimitMiddleware)
 
 
 # ─── Routers ──────────────────────────────────────────────────────────
+cycle_guard = [Depends(guard_cycles)]
+write_guard = [Depends(guard_workout_writes)]
+
 app.include_router(health.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
 app.include_router(users.router, prefix="/api")
 app.include_router(workouts.router, prefix="/api")
-app.include_router(training_cycles.router, prefix="/api")
+app.include_router(training_cycles.router, prefix="/api", dependencies=cycle_guard)
 app.include_router(athlete_records.router, prefix="/api")
-app.include_router(comments.router, prefix="/api")
-app.include_router(comments.id_comment_router, prefix="/api")
+app.include_router(comments.router, prefix="/api", dependencies=write_guard)
+app.include_router(comments.id_comment_router, prefix="/api", dependencies=write_guard)
 app.include_router(movements.router, prefix="/api")
 app.include_router(complexes.router, prefix="/api")
 app.include_router(section_templates.router, prefix="/api")
-app.include_router(workout_logs.router, prefix="/api")
-app.include_router(workout_logs.id_log_router, prefix="/api")
+app.include_router(workout_logs.router, prefix="/api", dependencies=write_guard)
+app.include_router(workout_logs.id_log_router, prefix="/api", dependencies=write_guard)
 app.include_router(competition_athletes.router, prefix="/api")
 app.include_router(competition_schedule.router, prefix="/api")
 app.include_router(competition_standings.router, prefix="/api")
 app.include_router(cycle_assignments.router, prefix="/api")
-
