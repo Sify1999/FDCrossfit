@@ -42,13 +42,17 @@ type CommentData = {
   replies: CommentReply[];
 };
 
+type Focus = { workoutId: number; commentId: number; nonce: number };
+
 type Props = {
-  /** Date-based lookup (home view) */
   workoutDate?: string;
-  /** ID-based lookup (training cycles view) */
   workoutId?: number;
   isCoach: boolean;
+  /** Comment to scroll to (from a notification) */
+  focus?: Focus | null;
+  onFocusDone?: () => void;
 };
+
 
 // ─────────────────────────────────────────────
 // Helpers
@@ -81,7 +85,7 @@ function initials(str: string): string {
 // Component
 // ─────────────────────────────────────────────
 
-export default function WorkoutComments({ workoutDate, workoutId, isCoach }: Props) {
+export default function WorkoutComments({ workoutDate, workoutId, isCoach, focus = null, onFocusDone }: Props) {
   const t = useTranslations("comments");
 
   const [user, setUser] = useState<CurrentUser | null>(null);
@@ -100,6 +104,11 @@ export default function WorkoutComments({ workoutDate, workoutId, isCoach }: Pro
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const cooldownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [highlightId, setHighlightId] = useState<number | null>(null);
+  const [scrollTarget, setScrollTarget] = useState<number | null>(null);
+  const handledNonce = useRef<number | null>(null);
+  const reloadedFor = useRef<number | null>(null);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [visibleParentCount, setVisibleParentCount] = useState(INITIAL_PARENT_COUNT);
   const [replyVisibleCount, setReplyVisibleCount] = useState<Record<number, number>>({});
@@ -108,25 +117,25 @@ export default function WorkoutComments({ workoutDate, workoutId, isCoach }: Pro
     fetchCurrentUser().then(setUser);
   }, []);
 
-  const loadComments = useCallback(async () => {
-    setLoading(true);
+  const loadComments = useCallback(async (reset = false) => {
+    if (reset) setLoading(true);
     setError(null);
     try {
       let data: CommentData[];
       if (workoutId) {
         data = await api.get<CommentData[]>(`/comments/workout/${workoutId}`);
       } else if (workoutDate) {
-        data = await api.get<CommentData[]>(
-          `/workouts/${workoutDate}/comments`,
-        );
+        data = await api.get<CommentData[]>(`/workouts/${workoutDate}/comments`);
       } else {
         setComments([]);
         setLoading(false);
         return;
       }
       setComments(data);
-      setVisibleParentCount(INITIAL_PARENT_COUNT);
-      setReplyVisibleCount({});
+      if (reset) {
+        setVisibleParentCount(INITIAL_PARENT_COUNT);
+        setReplyVisibleCount({});
+      }
     } catch (err) {
       setError(getErrorMessage(err, "Failed to load comments"));
     } finally {
@@ -135,9 +144,50 @@ export default function WorkoutComments({ workoutDate, workoutId, isCoach }: Pro
   }, [workoutDate, workoutId]);
 
   useEffect(() => {
-    loadComments();
+    loadComments(true);
   }, [loadComments]);
-// ─── Infinite scroll for parent comments ──────────────────────────
+  // ─── Infinite scroll for parent comments ──────────────────────────
+
+  // Notification → find the comment, open whatever hides it, then scroll to it.
+  useEffect(() => {
+    if (!focus || loading || handledNonce.current === focus.nonce) return;
+    const parentIdx = comments.findIndex(
+      (c) => c.id === focus.commentId || c.replies.some((r) => r.id === focus.commentId)
+    );
+    if (parentIdx < 0) {
+      if (reloadedFor.current !== focus.nonce) {
+        reloadedFor.current = focus.nonce; // the list may be older than the comment
+        loadComments();
+        return;
+      }
+      handledNonce.current = focus.nonce; // deleted meanwhile
+      onFocusDone?.();
+      return;
+    }
+    handledNonce.current = focus.nonce;
+    const parent = comments[parentIdx];
+    const replyIdx = parent.replies.findIndex((r) => r.id === focus.commentId);
+    setVisibleParentCount((p) => Math.max(p, parentIdx + 1));
+    if (replyIdx >= 0) {
+      setReplyVisibleCount((p) => ({
+        ...p,
+        [parent.id]: Math.max(p[parent.id] ?? INITIAL_REPLY_COUNT, replyIdx + 1),
+      }));
+    }
+    setScrollTarget(focus.commentId);
+  }, [focus, loading, comments, loadComments, onFocusDone]);
+
+  useEffect(() => {
+    if (scrollTarget === null) return;
+    document.getElementById(`comment-${scrollTarget}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightId(scrollTarget);
+    setScrollTarget(null);
+    onFocusDone?.();
+    if (highlightTimer.current) clearTimeout(highlightTimer.current);
+    highlightTimer.current = setTimeout(() => setHighlightId(null), 1500);
+  }, [scrollTarget, onFocusDone]);
+
+  useEffect(() => () => { if (highlightTimer.current) clearTimeout(highlightTimer.current); }, []);
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -175,7 +225,7 @@ export default function WorkoutComments({ workoutDate, workoutId, isCoach }: Pro
     return replyVisibleCount[commentId] ?? INITIAL_REPLY_COUNT;
   }
 
-// ─── Submit / Delete handlers ────────────────────────────────────
+  // ─── Submit / Delete handlers ────────────────────────────────────
 
   async function handleSubmit() {
     const content = newContent.trim();
@@ -266,7 +316,7 @@ export default function WorkoutComments({ workoutDate, workoutId, isCoach }: Pro
     if (user.id === comment.user_id) return true;
     return isCoach;
   }
-// ─── Render comment helper ─────────────────────────────────────────
+  // ─── Render comment helper ─────────────────────────────────────────
 
   function renderComment(comment: CommentData, isReply = false) {
     const isOwn = user?.id === comment.user_id;
@@ -275,7 +325,8 @@ export default function WorkoutComments({ workoutDate, workoutId, isCoach }: Pro
     return (
       <div
         key={comment.id}
-        className={`${isReply ? "ml-8 mt-3 border-l-2 border-[#B4E3BD]/20 pl-4" : "border-t border-gray-800 pt-4 first:border-t-0 first:pt-0"}`}
+        id={`comment-${comment.id}`}
+        className={`scroll-mt-32 p-3 transition-colors duration-500 ${isReply ? "ml-8 mt-3 border-l-2 border-[#B4E3BD]/20 !pl-4" : "border-t border-gray-800 first:border-t-0 first:pt-0"} ${highlightId === comment.id ? "rounded-xl bg-[#B4E3BD]/10 ring-1 ring-[#B4E3BD]/40" : ""}`}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -293,11 +344,10 @@ export default function WorkoutComments({ workoutDate, workoutId, isCoach }: Pro
                   </span>
                 )}
                 {!isOwn && (authorRole === "coach" || authorRole === "admin") && (
-                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                    authorRole === "admin"
-                      ? "bg-purple-500/10 text-purple-400"
-                      : "bg-[#B4E3BD]/10 text-[#B4E3BD]"
-                  }`}>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${authorRole === "admin"
+                    ? "bg-purple-500/10 text-purple-400"
+                    : "bg-[#B4E3BD]/10 text-[#B4E3BD]"
+                    }`}>
                     {authorRole}
                   </span>
                 )}
@@ -447,7 +497,7 @@ export default function WorkoutComments({ workoutDate, workoutId, isCoach }: Pro
         {!loading && error && (
           <div className="rounded-lg border border-red-900/50 bg-red-950/30 px-3 py-4 text-center text-sm text-red-400">
             {error}
-            <button type="button" onClick={loadComments} className="ml-2 underline transition hover:text-red-300">
+            <button type="button" onClick={() => loadComments(true)} className="ml-2 underline transition hover:text-red-300">
               {t("retry")}
             </button>
           </div>

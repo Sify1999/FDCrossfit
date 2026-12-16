@@ -6,7 +6,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from app.models.workout import Workout
 from app.models.workout_log import WorkoutLog
-
+from app.services.notification import notify_cycle_default
 from app.core.dependencies import require_coach
 from app.db.session import get_db
 from app.models.user import User
@@ -105,6 +105,7 @@ async def make_cycle_default(
         )
     if cycle is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Cycle not found")
+    await notify_cycle_default(db, cycle, current_user)
     return TrainingCycleRead.model_validate(cycle)
 
 

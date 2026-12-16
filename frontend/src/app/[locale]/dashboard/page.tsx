@@ -18,7 +18,7 @@ import LogWorkoutModal, { type SectionForLog } from "../components/LogWorkoutMod
 import CycleAthletesModal from "../components/CycleAthletesModal";
 import AppendCycleModal, { type AppendResult } from "../components/AppendCycleModal";
 import DayContextMenu, { type DayClipboard } from "../components/DayContextMenu";
-
+import NotificationsPanel, { useNotifications, type NotificationItem } from "../components/NotificationsPanel";
 // ─────────────────────────────────────────────
 // Icons — one tiny helper so every icon shares the same stroke style
 // ─────────────────────────────────────────────
@@ -50,6 +50,7 @@ const ICON_PATHS = {
   star: "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z",
   alert: "M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z",
   clipboard: "M9 4h6M9 2h6a1 1 0 0 1 1 1v2H8V3a1 1 0 0 1 1-1ZM8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6M9 16h4",
+  bell: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0",
 } as const;
 
 type IconName = keyof typeof ICON_PATHS;
@@ -1319,6 +1320,12 @@ function AthleteContextMenu({
 export default function DashboardPage() {
   const locale = useLocale();
   const router = useRouter();
+
+  // The dashboard is English-only for now, so always open it under /en.
+  useEffect(() => {
+    if (locale !== "en") router.replace("/dashboard", { locale: "en" });
+  }, [locale, router]);
+
   const t = useTranslations("dashboardPage");
 
   // Auth gate — everyone gets role="member" by default, so "logged in" is the bar.
@@ -1363,7 +1370,7 @@ export default function DashboardPage() {
   }, [router]);
 
   const isCoach = currentUser?.role === "coach" || currentUser?.role === "admin";
-
+  const notif = useNotifications(!!currentUser);
   // ─── View switching ───────────────────────────────────────────────
   const [dashboardView, setDashboardView] = useState<DashboardView>("home");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -1386,6 +1393,8 @@ export default function DashboardPage() {
   const [win, setWin] = useState({ from: 1, to: BLOCK_DAYS });        // days currently loaded
   const [blockLoading, setBlockLoading] = useState<"prev" | "next" | null>(null);
   const blockBusy = useRef(false);
+  const jumpRef = useRef<{ cycleId: number; day: number; athletes: boolean } | null>(null);
+  const [focusComment, setFocusComment] = useState<{ workoutId: number; commentId: number; nonce: number } | null>(null);
   const activeCycleRef = useRef<number | null>(null);
   activeCycleRef.current = selectedCycleId;
   const [confirmDefault, setConfirmDefault] = useState<TrainingCycle | null>(null);
@@ -1453,17 +1462,24 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!selectedCycleId) return;
     let cancelled = false;
-    const to = Math.min(BLOCK_DAYS, cycleDayCount);
-    setWin({ from: 1, to });
+    const jump = jumpRef.current?.cycleId === selectedCycleId ? jumpRef.current : null;
+    const from = blockStart(jump?.day ?? 1);
+    const to = Math.min(cycleDayCount, from + BLOCK_DAYS - 1);
+    setWin({ from, to });
     (async () => {
       setLoadingCycleWorkouts(true);
       setCycleLoadError(null);
       try {
-        const data = await fetchCycleWorkouts(selectedCycleId, 1, to);
+        const data = await fetchCycleWorkouts(selectedCycleId, from, to);
         if (cancelled) return;
         const map: Record<number, CycleWorkout> = {};
         for (const w of data) map[w.day_number] = w;
         setCycleWorkouts(map);
+        if (jump) {
+          jumpRef.current = null;
+          setSelectedDayNumber(Math.min(jump.day, cycleDayCount));
+          if (jump.athletes && isCoach) setCycleAthletesModalOpen(true);
+        }
       } catch (err) {
         if (!cancelled) setCycleLoadError(getErrorMessage(err, "Failed to load cycle workouts"));
       } finally {
@@ -2023,7 +2039,7 @@ export default function DashboardPage() {
     { id: "home", icon: "home", label: "Home" },
     { id: "training-cycles", icon: "cycles", label: "Training cycles" },
     ...(isCoach ? [{ id: "athletes" as const, icon: "athletes" as const, label: "Athletes" }] : []),
-    { id: "notifications", icon: "home", label: "Notifications" }
+    { id: "notifications", icon: "bell", label: "Notifications" }
   ];
   const viewTitle = navItems.find((n) => n.id === dashboardView)?.label ?? "Dashboard";
 
@@ -2031,6 +2047,62 @@ export default function DashboardPage() {
     setMenu(null);
     setDashboardView(view);
     setSidebarOpen(false);
+  }
+
+  async function jumpToDay(cycle: TrainingCycle, day: number, athletes: boolean) {
+    const d = Math.min(Math.max(1, day), cycle.day_count);
+    if (d < win.from || d > win.to) {
+      const from = blockStart(d);
+      const to = Math.min(cycle.day_count, from + BLOCK_DAYS - 1);
+      try {
+        const data = await fetchCycleWorkouts(cycle.id, from, to);
+        if (activeCycleRef.current !== cycle.id) return;
+        const map: Record<number, CycleWorkout> = {};
+        for (const w of data) map[w.day_number] = w;
+        setCycleWorkouts(map);
+        setWin({ from, to });
+      } catch (err) {
+        notify("error", getErrorMessage(err, "Could not open that day."));
+        return;
+      }
+    }
+    setSelectedDayNumber(d);
+    if (athletes && isCoach) setCycleAthletesModalOpen(true);
+  }
+
+  async function openNotification(n: NotificationItem) {
+    if (isEditing) {
+      notify("error", "Save or cancel the workout you're editing first.");
+      return;
+    }
+    if (!n.is_read) notif.markRead(n.id);
+    setFocusComment(null);
+    if (!n.cycle_id) return;
+    let list = cycles;
+    if (!list.some((c) => c.id === n.cycle_id)) {
+      try {
+        list = await fetchCycles(!!isCoach);
+        setCycles(list);
+      } catch {
+        /* handled below */
+      }
+    }
+    const cycle = list.find((c) => c.id === n.cycle_id);
+    if (!cycle) {
+      notify("error", "You no longer have access to that cycle.");
+      return;
+    }
+    const day = n.day_number ?? 1;
+    if (n.comment_id && n.workout_id) {
+      setFocusComment({ workoutId: n.workout_id, commentId: n.comment_id, nonce: Date.now() });
+    }
+    goTo("training-cycles");
+    if (cycle.id !== selectedCycleId) {
+      jumpRef.current = { cycleId: cycle.id, day, athletes: n.type === "log" };
+      handleSelectCycle(cycle);
+      return;
+    }
+    jumpToDay(cycle, day, n.type === "log");
   }
 
   function renderSidebar() {
@@ -2076,6 +2148,11 @@ export default function DashboardPage() {
                     )}
                     <Ico name={item.icon} size={19} />
                     <span>{item.label}</span>
+                    {item.id === "notifications" && notif.unread > 0 && (
+                      <span className="ms-auto rounded-full bg-[#B4E3BD] px-2 py-0.5 text-[11px] font-bold text-black">
+                        {notif.unread > 99 ? "99+" : notif.unread}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -2427,7 +2504,12 @@ export default function DashboardPage() {
                 )}
               </div>
             </div>
-            <WorkoutComments workoutId={selectedCycleWorkout.id} isCoach={isCoach} />
+            <WorkoutComments
+              workoutId={selectedCycleWorkout.id}
+              isCoach={isCoach}
+              focus={focusComment?.workoutId === selectedCycleWorkout.id ? focusComment : null}
+              onFocusDone={() => setFocusComment(null)}
+            />
           </div>
         )}
 
@@ -2872,8 +2954,11 @@ export default function DashboardPage() {
     );
   }
 
-
+  function renderNotificationsView() {
+    return <NotificationsPanel state={notif} onOpen={openNotification} />;
+  }
   // Still checking the session, or we're mid-redirect to /login.
+  if (locale !== "en") return null;
   if (!authChecked || !currentUser) {
     return (
       <main className="flex min-h-[calc(100vh-5rem)] items-center justify-center bg-gray-950 text-white">
@@ -2895,9 +2980,10 @@ export default function DashboardPage() {
             type="button"
             onClick={() => setSidebarOpen(true)}
             aria-label="Open menu"
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-gray-800 text-gray-300 transition hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD]"
+            className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-gray-800 text-gray-300 transition hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD]"
           >
             <Ico name="menu" size={18} />
+            {notif.unread > 0 && <span className="absolute end-1 top-1 h-2.5 w-2.5 rounded-full bg-[#B4E3BD]" />}
           </button>
           <p className="text-sm font-semibold text-white">{viewTitle}</p>
         </div>
@@ -2905,7 +2991,7 @@ export default function DashboardPage() {
         {dashboardView === "home" && renderHomeView()}
         {dashboardView === "athletes" && renderAthletesView()}
         {dashboardView === "training-cycles" && renderTrainingCyclesView()}
-        {/* {dashboardView === "notifications" && renderNotificationsView()} */}
+        {dashboardView === "notifications" && renderNotificationsView()}
       </div>
 
       {/* ───── Modals ────────────────────────────────────────────────── */}

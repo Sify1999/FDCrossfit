@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.cycle_assignment import CYCLES_TABLE, CycleAssignment
 from app.models.user import User, UserRole
+from app.services.notification import notify_cycle_assigned
 
 
 async def list_assigned_cycle_ids(db: AsyncSession, user_id: int) -> list[int]:
@@ -27,13 +28,15 @@ async def cycle_exists(db: AsyncSession, cycle_id: int) -> bool:
 async def assign_cycle(
     db: AsyncSession, user_id: int, cycle_id: int, assigned_by_id: int | None
 ) -> None:
-    """Idempotent: assigning twice (or two coaches at once) is harmless."""
-    await db.execute(
+    """Idempotent. Only a NEW assignment notifies the athlete."""
+    result = await db.execute(
         pg_insert(CycleAssignment)
         .values(user_id=user_id, cycle_id=cycle_id, assigned_by_id=assigned_by_id)
         .on_conflict_do_nothing(constraint="uq_cycle_assignment_user_cycle")
     )
     await db.flush()
+    if result.rowcount == 1:
+        await notify_cycle_assigned(db, user_id, cycle_id, assigned_by_id)
 
 
 async def unassign_cycle(db: AsyncSession, user_id: int, cycle_id: int) -> None:

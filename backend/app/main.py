@@ -19,6 +19,7 @@ from app.routers import (
     cycle_assignments,
     health,
     movements,
+    notifications,
     section_templates,
     training_cycles,
     users,
@@ -119,3 +120,4 @@ app.include_router(competition_athletes.router, prefix="/api")
 app.include_router(competition_schedule.router, prefix="/api")
 app.include_router(competition_standings.router, prefix="/api")
 app.include_router(cycle_assignments.router, prefix="/api")
+app.include_router(notifications.router, prefix="/api")
