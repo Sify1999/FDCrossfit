@@ -1,4 +1,6 @@
-from sqlalchemy import ForeignKey, Integer, UniqueConstraint
+from datetime import date as date_type
+
+from sqlalchemy import Date, ForeignKey, Integer, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -27,6 +29,9 @@ class CycleAssignment(Base, TimestampMixin):
     assigned_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    # Gregorian date of day 1 for THIS athlete. Different athletes assigned
+    # the same cycle can start on different dates.
+    start_date: Mapped[date_type | None] = mapped_column(Date, nullable=True)
 
     def __repr__(self) -> str:
         return f"<CycleAssignment user_id={self.user_id} cycle_id={self.cycle_id}>"

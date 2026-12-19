@@ -14,6 +14,10 @@ export type DayClipboard = {
 
 type Props = {
   day: number;
+  /** Human date of this day, e.g. "10 Dey 1405" */
+  dateLabel?: string | null;
+  /** Is this day already today's workout? */
+  isToday?: boolean;
   anchor: { x: number; y: number };
   cycleName: string;
   dayCount: number;
@@ -23,19 +27,22 @@ type Props = {
   clipboard: DayClipboard | null;
   busy: boolean;
   onClose: () => void;
+  onSetToday?: () => void;
   onInsert: () => void;
   onCopy: () => void;
   onPaste: () => void;
   onDelete: () => void;
 };
 
-type IconKind = "plus" | "copy" | "paste" | "trash";
+type IconKind = "plus" | "copy" | "paste" | "trash" | "today";
 
 const ICONS: Record<IconKind, string> = {
   plus: "M12 5v14M5 12h14",
   copy: "M11 9h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
   paste: "M9 4h6M9 2h6a1 1 0 0 1 1 1v2H8V3a1 1 0 0 1 1-1ZM8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6M9 16h4",
   trash: "M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-.9 12.1A2 2 0 0 1 16.1 20H7.9a2 2 0 0 1-2-1.9L5 6",
+  today:
+    "M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM9 15l2 2 4-4",
 };
 
 function MenuIcon({ kind, className = "" }: { kind: IconKind; className?: string }) {
@@ -57,16 +64,21 @@ function MenuIcon({ kind, className = "" }: { kind: IconKind; className?: string
   );
 }
 
-const MENU_W = 272;
+const MENU_W = 288;
 const GRACE_MS = 300; // ignore the finger-lift that follows a long-press
 
 /**
  * Menu for one day of the slider.
  *   desktop: a floating menu at the cursor (right-click)
  *   phone:   a bottom sheet with big touch targets (long-press)
+ *
+ * Only coaches can open this menu (the dashboard never passes `onDayMenu` to
+ * athletes), so coach-only actions such as "Set as today's workout" live here.
  */
 export default function DayContextMenu({
   day,
+  dateLabel,
+  isToday = false,
   anchor,
   cycleName,
   dayCount,
@@ -76,6 +88,7 @@ export default function DayContextMenu({
   clipboard,
   busy,
   onClose,
+  onSetToday,
   onInsert,
   onCopy,
   onPaste,
@@ -154,6 +167,7 @@ export default function DayContextMenu({
 
   const canInsert = dayCount < maxDays;
   const canDelete = dayCount > 1;
+  const dayWithDate = dateLabel ? `Day ${day} (${dateLabel})` : `Day ${day}`;
 
   const items: {
     key: string;
@@ -162,8 +176,23 @@ export default function DayContextMenu({
     hint: string;
     disabled: boolean;
     danger?: boolean;
+    dividerBefore?: boolean;
     onSelect: () => void;
   }[] = [
+    ...(onSetToday
+      ? [
+          {
+            key: "today",
+            icon: "today" as const,
+            label: "Set as today's workout",
+            hint: isToday
+              ? "This day is already today"
+              : `${dayWithDate} becomes today — every other day shifts to match`,
+            disabled: isToday,
+            onSelect: onSetToday,
+          },
+        ]
+      : []),
     {
       key: "insert",
       icon: "plus",
@@ -205,7 +234,14 @@ export default function DayContextMenu({
 
   const header = (
     <div className="px-3 pb-2.5 pt-2">
-      <p className="text-sm font-semibold text-white">Day {day}</p>
+      <p className="text-sm font-semibold text-white">
+        Day {day}
+        {dateLabel && (
+          <span className="ml-2 rounded-full bg-[#B4E3BD]/10 px-2 py-0.5 text-[11px] font-semibold text-[#B4E3BD]">
+            {dateLabel}
+          </span>
+        )}
+      </p>
       <p className="truncate text-[11px] text-gray-500">
         {cycleName}
         {hasWorkout && workoutTitle ? ` · ${workoutTitle}` : ""}
@@ -215,7 +251,7 @@ export default function DayContextMenu({
 
   const list = (
     <>
-      {items.map((it, i) => (
+      {items.map((it) => (
         <div key={it.key}>
           {it.danger && <div className="mx-2 my-1.5 h-px bg-white/10" />}
           <button
@@ -240,7 +276,6 @@ export default function DayContextMenu({
               </span>
             </span>
           </button>
-          {i === 0 && null}
         </div>
       ))}
     </>

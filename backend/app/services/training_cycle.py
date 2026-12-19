@@ -1,11 +1,22 @@
 """Training Cycle service — CRUD for training cycles."""
 
+from datetime import date, datetime, timedelta, timezone
+
 from sqlalchemy import select, update, delete as sa_delete
 from sqlalchemy.ext.asyncio import AsyncSession
 import copy
 from app.models.training_cycle import TrainingCycle
 from app.models.workout import Workout
 from app.schemas.training_cycle import TrainingCycleCreate, TrainingCycleUpdate
+
+# Iran has used a fixed UTC+03:30 offset since 2022 (no DST), so we don't need
+# a tz database to know what "today" is for the gym.
+_IRAN_OFFSET = timedelta(hours=3, minutes=30)
+
+
+def today_iran() -> date:
+    """Today's calendar date in Iran."""
+    return (datetime.now(timezone.utc) + _IRAN_OFFSET).date()
 
 
 async def list_cycles(db: AsyncSession) -> list[TrainingCycle]:
@@ -28,6 +39,7 @@ async def create_cycle(
     cycle = TrainingCycle(
         name=data.name,
         day_count=30,  # default 30 days
+        start_date=today_iran(),
         created_by_id=created_by_id,
     )
     db.add(cycle)
@@ -324,6 +336,24 @@ async def insert_day_after(db: AsyncSession, cycle_id: int, day_number: int) -> 
 
     await _shift_days_after(db, cycle_id, after=day_number, delta=+1)
     cycle.day_count += 1
+    await db.flush()
+    await db.refresh(cycle)
+    return cycle
+
+
+async def set_cycle_today(
+    db: AsyncSession, cycle_id: int, day_number: int, today: date | None = None
+) -> TrainingCycle:
+    """Make `day_number` today's workout: shift the cycle's start date so that
+    day 1 lands on `today - (day_number - 1)` days.
+
+    For the default cycle this start date is shared by every athlete, so all
+    the other days move with it too."""
+    cycle = await _lock_cycle(db, cycle_id)
+    if not 1 <= day_number <= cycle.day_count:
+        raise CycleDayError(400, f"Day {day_number} is not part of this cycle.")
+    target_today = today or today_iran()
+    cycle.start_date = target_today - timedelta(days=day_number - 1)
     await db.flush()
     await db.refresh(cycle)
     return cycle

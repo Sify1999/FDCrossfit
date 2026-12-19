@@ -1,16 +1,23 @@
 """Training Cycle API — create, list, update, delete cycles and their daily workouts."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from app.models.workout import Workout
 from app.models.workout_log import WorkoutLog
 from app.services.notification import notify_cycle_default
-from app.core.dependencies import require_coach
+from app.core.dependencies import get_current_user, require_coach
 from app.db.session import get_db
 from app.models.user import User
-from app.schemas.training_cycle import TrainingCycleCreate, TrainingCycleRead, TrainingCycleUpdate, AppendCycleResult
+from app.schemas.training_cycle import (
+    AppendCycleResult,
+    SetTodayRequest,
+    TrainingCycleCreate,
+    TrainingCycleRead,
+    TrainingCycleUpdate,
+)
+from app.services.cycle_assignment import resolve_cycle_start_date
 from app.schemas.workout import CycleWorkoutUpsert, WorkoutRead
 from app.services.training_cycle import (
     create_cycle,
@@ -25,7 +32,7 @@ from app.services.training_cycle import (
     set_default_cycle,
     append_cycle,
     CycleAppendError,
-    insert_day_after, remove_day, CycleDayError
+    insert_day_after, remove_day, set_cycle_today, CycleDayError
 )
 
 router = APIRouter(prefix="/cycles", tags=["training-cycles"])
@@ -58,11 +65,14 @@ async def create_new_cycle(
 async def get_cycle(
     cycle_id: int,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> TrainingCycleRead:
     cycle = await get_cycle_by_id(db, cycle_id)
     if cycle is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Cycle not found")
-    return TrainingCycleRead.model_validate(cycle)
+    read = TrainingCycleRead.model_validate(cycle)
+    read.start_date = await resolve_cycle_start_date(db, current_user, cycle)
+    return read
 
 
 @router.put("/{cycle_id}", response_model=TrainingCycleRead)
@@ -229,6 +239,31 @@ async def insert_day_endpoint(
     """Coach/admin only — add an empty day after `day_number`."""
     try:
         cycle = await insert_day_after(db, cycle_id, day_number)
+    except CycleDayError as exc:
+        raise HTTPException(exc.status_code, exc.message)
+    except IntegrityError:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The cycle was changed by someone else at the same time. Please try again.",
+        )
+    return TrainingCycleRead.model_validate(cycle)
+
+
+@router.post("/{cycle_id}/days/{day_number}/set-today", response_model=TrainingCycleRead)
+async def set_day_as_today_endpoint(
+    cycle_id: int,
+    day_number: int,
+    data: SetTodayRequest | None = Body(default=None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_coach),
+) -> TrainingCycleRead:
+    """Coach/admin only — make this day today's workout. The cycle's start
+    date shifts so every day gets its new date. For the default cycle this
+    applies to every athlete."""
+    try:
+        cycle = await set_cycle_today(
+            db, cycle_id, day_number, today=data.today if data else None
+        )
     except CycleDayError as exc:
         raise HTTPException(exc.status_code, exc.message)
     except IntegrityError:

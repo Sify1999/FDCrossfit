@@ -1,22 +1,38 @@
 """Cycle assignments — coaches/admins give athletes access to training cycles."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user, require_coach
 from app.db.session import get_db
 from app.models.user import User, UserRole
-from app.schemas.cycle_assignment import AssignedCycleRead, UserCycleIds
+from app.schemas.cycle_assignment import (
+    AssignedCycleInfo,
+    AssignedCycleRead,
+    CycleAssignRequest,
+    UserCycleIds,
+)
 from app.services.cycle_assignment import (
     assign_cycle,
     cycle_exists,
     list_assigned_cycle_ids,
     list_cycles_for_user,
+    list_user_assignments,
     unassign_cycle,
 )
 from app.services.user import get_user_by_id
 
 router = APIRouter(prefix="/cycle-assignments", tags=["cycle-assignments"])
+
+
+async def _user_cycle_ids(db: AsyncSession, user_id: int) -> UserCycleIds:
+    return UserCycleIds(
+        cycle_ids=await list_assigned_cycle_ids(db, user_id),
+        assignments=[
+            AssignedCycleInfo(cycle_id=a["cycle_id"], start_date=a["start_date"])
+            for a in await list_user_assignments(db, user_id)
+        ],
+    )
 
 
 @router.get("/mine", response_model=list[AssignedCycleRead])
@@ -37,13 +53,14 @@ async def athlete_cycle_ids(
 ) -> UserCycleIds:
     if await get_user_by_id(db, user_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Athlete not found")
-    return UserCycleIds(cycle_ids=await list_assigned_cycle_ids(db, user_id))
+    return await _user_cycle_ids(db, user_id)
 
 
 @router.put("/user/{user_id}/{cycle_id}", response_model=UserCycleIds)
 async def assign_cycle_endpoint(
     user_id: int,
     cycle_id: int,
+    data: CycleAssignRequest | None = Body(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_coach),
 ) -> UserCycleIds:
@@ -56,8 +73,9 @@ async def assign_cycle_endpoint(
         )
     if not await cycle_exists(db, cycle_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Cycle not found")
-    await assign_cycle(db, user_id, cycle_id, current_user.id)
-    return UserCycleIds(cycle_ids=await list_assigned_cycle_ids(db, user_id))
+    start_date = data.start_date if data else None
+    await assign_cycle(db, user_id, cycle_id, current_user.id, start_date=start_date)
+    return await _user_cycle_ids(db, user_id)
 
 
 @router.delete("/user/{user_id}/{cycle_id}", status_code=status.HTTP_204_NO_CONTENT)

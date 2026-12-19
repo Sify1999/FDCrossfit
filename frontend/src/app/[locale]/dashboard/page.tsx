@@ -19,6 +19,16 @@ import CycleAthletesModal from "../components/CycleAthletesModal";
 import AppendCycleModal, { type AppendResult } from "../components/AppendCycleModal";
 import DayContextMenu, { type DayClipboard } from "../components/DayContextMenu";
 import NotificationsPanel, { useNotifications, type NotificationItem } from "../components/NotificationsPanel";
+import AssignCycleModal from "../components/AssignCycleModal";
+import {
+  dayNumberToIso,
+  daysBetweenIso,
+  formatJalali,
+  formatJalaliFull,
+  isoToJalali,
+  jalaliMonthName,
+  todayLocalIso,
+} from "@/lib/jalali";
 // ─────────────────────────────────────────────
 // Icons — one tiny helper so every icon shares the same stroke style
 // ─────────────────────────────────────────────
@@ -106,6 +116,8 @@ type TrainingCycle = {
   id: number;
   name: string;
   day_count: number;
+  /** Gregorian ISO date day 1 falls on for the current user */
+  start_date: string | null;
   created_at: string;
   updated_at: string;
   is_default: boolean;
@@ -130,7 +142,6 @@ type Athlete = {
 };
 
 
-const DAYS_PER_WEEK = 7;
 const ADD_DAYS_STEP = 30;
 const BLOCK_DAYS = 30;
 const blockStart = (day: number) => Math.floor((day - 1) / BLOCK_DAYS) * BLOCK_DAYS + 1;
@@ -305,6 +316,9 @@ function DaySlider({
   onAddDays,
   onDayMenu,
   menuDay,
+  startDate,
+  todayDay,
+  centerOn,
 }: {
   /** Coaches only: right-click / long-press on a day */
   onDayMenu?: (day: number, anchor: { x: number; y: number }) => void;
@@ -323,6 +337,12 @@ function DaySlider({
   onLoadNext: () => void;
   loadingDir: "prev" | "next" | null;
   onAddDays?: () => void;
+  /** Gregorian ISO date day 1 falls on — drives the Jalali date shown per day */
+  startDate: string | null;
+  /** The day number that is today, if it's in this cycle (gets its own styling) */
+  todayDay?: number | null;
+  /** Bumped whenever the parent wants the slider to (re)centre on `selected`, e.g. on first open */
+  centerOn?: number;
 }) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const [edges, setEdges] = useState({ left: false, right: false });
@@ -427,8 +447,15 @@ function DaySlider({
     };
   }, [updateEdges, first, last]);
 
-  // Centre the selected day when it CHANGES (not when a block loads).
+  // Centre the selected day when it CHANGES, and once more when its card
+  // finally appears (the block around today's day may still be loading).
+  // Loading a different block without changing the day never re-centres.
+  const pendingCenter = useRef(true);
   useEffect(() => {
+    pendingCenter.current = true;
+  }, [selected, centerOn]);
+  useEffect(() => {
+    if (!pendingCenter.current) return;
     const scroller = scrollerRef.current;
     if (!scroller) return;
     const card = scroller.querySelector<HTMLElement>(`[data-day="${selected}"]`);
@@ -436,7 +463,8 @@ function DaySlider({
     const left = card.offsetLeft - (scroller.clientWidth - card.offsetWidth) / 2;
     scroller.scrollTo({ left, behavior: firstCenter.current ? "auto" : "smooth" });
     firstCenter.current = false;
-  }, [selected]);
+    pendingCenter.current = false;
+  }, [selected, first, last, centerOn]);
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -606,7 +634,11 @@ function DaySlider({
         {days.map((day) => {
           const isSelected = day === selected;
           const hasWorkout = programmed.has(day);
-          const week = Math.floor((day - 1) / DAYS_PER_WEEK) + 1;
+          const isToday = todayDay === day;
+          const iso = startDate ? dayNumberToIso(startDate, day) : "";
+          const j = iso ? isoToJalali(iso) : null;
+          const monthLabel = j ? jalaliMonthName(j.jm) : "";
+          const fullDate = j ? `${j.jd} ${jalaliMonthName(j.jm)} ${j.jy}` : `Day ${day}`;
           return (
             <button
               onPointerDown={(e) => startPress(e, day)}
@@ -624,14 +656,31 @@ function DaySlider({
               data-day={day}
               draggable={false}
               aria-pressed={isSelected}
-              aria-label={`Day ${day}${hasWorkout ? ", programmed" : ", empty"}`}
-              className={`relative flex min-w-[68px] shrink-0 flex-col items-center rounded-2xl border px-3 py-3 text-center transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B4E3BD]/60 ${isSelected
+              aria-label={`${fullDate}${isToday ? ", today" : ""}${hasWorkout ? ", programmed" : ", empty"}`}
+              className={`relative flex min-w-[72px] shrink-0 flex-col items-center rounded-2xl border px-3 py-3 text-center transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B4E3BD]/60 ${isSelected
                 ? "border-[#B4E3BD] bg-[#B4E3BD] text-black shadow-[0_8px_25px_rgba(180,227,189,0.18)]"
-                : "border-gray-800 bg-gray-900/80 text-gray-300 hover:border-[#B4E3BD]/50 hover:bg-gray-800"
+                : isToday
+                  ? "border-[#B4E3BD]/70 bg-[#B4E3BD]/10 text-white ring-1 ring-inset ring-[#B4E3BD]/30 hover:bg-[#B4E3BD]/15"
+                  : "border-gray-800 bg-gray-900/80 text-gray-300 hover:border-[#B4E3BD]/50 hover:bg-gray-800"
                 } ${onDayMenu ? "select-none [-webkit-touch-callout:none]" : ""} ${menuDay === day ? "ring-2 ring-[#B4E3BD]/50" : ""}`}
             >
-              <span className="text-[10px] font-medium opacity-60">Wk {week}</span>
-              <span className="mt-0.5 text-xl font-bold leading-none tabular-nums">{day}</span>
+              {isToday && (
+                <span
+                  className={`absolute -top-1.5 end-1 rounded-full px-1.5 py-px text-[8px] font-bold uppercase tracking-wide ${isSelected ? "bg-black text-[#B4E3BD]" : "bg-[#B4E3BD] text-black"
+                    }`}
+                >
+                  Today
+                </span>
+              )}
+              <span
+                className={`max-w-full truncate text-[10px] font-semibold leading-none ${isSelected ? "opacity-70" : isToday ? "text-[#B4E3BD]" : "opacity-60"
+                  }`}
+              >
+                {j ? monthLabel : `Day ${day}`}
+              </span>
+              <span className="mt-1 text-xl font-bold leading-none tabular-nums">
+                {j ? j.jd : day}
+              </span>
               <span
                 className={`mt-2 h-1.5 w-1.5 rounded-full ${hasWorkout ? (isSelected ? "bg-black/60" : "bg-[#B4E3BD]") : "bg-transparent ring-1 ring-inset ring-gray-700"
                   }`}
@@ -883,30 +932,30 @@ function Spinner({ className = "" }: { className?: string }) {
   );
 }
 
-type SubKey = "cycles" | "role";
+type SubKey = "role";
 const MENU_W = 248;
 const SUB_W = 232;
 
 /**
  * Right-click (or ⋯) menu for one athlete.
- *   - "Add cycle"   → hover/tap opens the cycles list; click assigns (click again to remove)
+ *   - "Assign cycle" → opens the assign-cycle modal (cycle + starting date)
  *   - "Change role" → green Member / gold Coach / red Admin rows (Admin only for admins)
  */
 function AthleteContextMenu({
   athlete,
   anchor,
   actor,
-  cycles,
   onClose,
   onRoleChanged,
+  onAssignCycle,
   notify,
 }: {
   athlete: Athlete;
   anchor: { x: number; y: number };
   actor: CurrentUser;
-  cycles: TrainingCycle[];
   onClose: () => void;
   onRoleChanged: (id: number, role: Role) => void;
+  onAssignCycle: (athlete: Athlete) => void;
   notify: (kind: "success" | "error", text: string) => void;
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -921,8 +970,6 @@ function AthleteContextMenu({
     compact: boolean;
   } | null>(null);
   const [sub, setSub] = useState<SubKey | null>(null);
-  const [assigned, setAssigned] = useState<Set<number> | null>(null);
-  const [assignedFailed, setAssignedFailed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
 
   subRef.current = sub;
@@ -938,7 +985,6 @@ function AthleteContextMenu({
         ? "Only admins can change an admin's role"
         : null;
   const assignableRoles: Role[] = actorIsAdmin ? ["member", "coach", "admin"] : ["member", "coach"];
-  const sortedCycles = useMemo(() => [...cycles].sort((a, b) => b.id - a.id), [cycles]);
 
   // Position: clamp inside the viewport, decide which way sub-menus open.
   useLayoutEffect(() => {
@@ -960,23 +1006,6 @@ function AthleteContextMenu({
     });
     el.focus({ preventScroll: true });
   }, [anchor.x, anchor.y]);
-
-  // Which cycles does this athlete already have?
-  useEffect(() => {
-    if (!isMember) return;
-    let cancelled = false;
-    api
-      .get<{ cycle_ids: number[] }>(`/cycle-assignments/user/${athlete.id}`)
-      .then((r) => {
-        if (!cancelled) setAssigned(new Set(r.cycle_ids));
-      })
-      .catch(() => {
-        if (!cancelled) setAssignedFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [athlete.id, isMember]);
 
   // Close on outside press, Escape, scroll, resize, blur.
   useEffect(() => {
@@ -1025,30 +1054,6 @@ function AthleteContextMenu({
   function scheduleClose(key: SubKey) {
     if (hoverTimer.current) clearTimeout(hoverTimer.current);
     hoverTimer.current = setTimeout(() => setSub((cur) => (cur === key ? null : cur)), 220);
-  }
-
-  async function toggleCycle(cycle: TrainingCycle) {
-    if (!assigned || busy) return;
-    const has = assigned.has(cycle.id);
-    setBusy(`c${cycle.id}`);
-    try {
-      if (has) await api.delete(`/cycle-assignments/user/${athlete.id}/${cycle.id}`);
-      else await api.put(`/cycle-assignments/user/${athlete.id}/${cycle.id}`);
-      setAssigned((prev) => {
-        const next = new Set(prev ?? []);
-        if (has) next.delete(cycle.id);
-        else next.add(cycle.id);
-        return next;
-      });
-      notify(
-        "success",
-        has ? `Removed “${cycle.name}” from ${firstName}` : `Assigned “${cycle.name}” to ${firstName}`
-      );
-    } catch (err) {
-      notify("error", getErrorMessage(err, "Could not update the cycle assignment."));
-    } finally {
-      setBusy(null);
-    }
   }
 
   async function changeRole(role: Role) {
@@ -1137,94 +1142,29 @@ function AthleteContextMenu({
       </div>
       <div className="mx-2 mb-1.5 h-px bg-white/10" />
 
-      {/* Add cycle */}
-      <div
-        className="relative"
-        onPointerEnter={(e) => {
-          if (e.pointerType === "mouse" && isMember) openSub("cycles");
+      {/* Assign cycle */}
+      <button
+        type="button"
+        role="menuitem"
+        data-level="top"
+        disabled={!isMember}
+        onClick={() => {
+          onClose();
+          onAssignCycle(athlete);
         }}
-        onPointerLeave={(e) => {
-          if (e.pointerType === "mouse") scheduleClose("cycles");
-        }}
+        className={`${parentBase} text-gray-200 hover:bg-white/5 focus-visible:bg-white/5`}
       >
-        <button
-          type="button"
-          role="menuitem"
-          data-level="top"
-          data-sub="cycles"
-          disabled={!isMember}
-          aria-haspopup="menu"
-          aria-expanded={sub === "cycles"}
-          onClick={() => setSub((cur) => (compact && cur === "cycles" ? null : "cycles"))}
-          className={`${parentBase} ${sub === "cycles" ? "bg-white/5 text-white" : "text-gray-200 hover:bg-white/5 focus-visible:bg-white/5"
-            }`}
-        >
-          <Ico name="cycles" size={17} className="shrink-0 text-[#B4E3BD]" />
-          <span className="min-w-0 flex-1">
-            <span className="block">Add cycle</span>
-            {!isMember && (
-              <span className="block text-[11px] font-normal text-gray-500">
-                {ROLE_META[athlete.role].plural} already see every cycle
-              </span>
-            )}
-          </span>
-          <Ico
-            name="right"
-            size={15}
-            className={`shrink-0 text-gray-500 transition-transform ${compact && sub === "cycles" ? "rotate-90" : ""}`}
-          />
-        </button>
-
-        {sub === "cycles" && isMember && (
-          <div role="menu" aria-label="Cycles" className={subWrapClass}>
-            <div className={subPanelClass}>
-              <p className="px-3 pb-1 pt-1.5 text-[11px] font-semibold text-gray-500">
-                Assign to {firstName}
-              </p>
-              {assignedFailed ? (
-                <p className="px-3 py-3 text-xs text-red-400">Couldn&apos;t load this athlete&apos;s cycles.</p>
-              ) : assigned === null ? (
-                <p className="flex items-center gap-2 px-3 py-3 text-xs text-gray-500">
-                  <Spinner /> Loading…
-                </p>
-              ) : sortedCycles.length === 0 ? (
-                <p className="px-3 py-3 text-xs leading-relaxed text-gray-500">
-                  No cycles yet. Create one in Training cycles first.
-                </p>
-              ) : (
-                <div className="coach-scroll max-h-64 space-y-0.5 overflow-y-auto">
-                  {sortedCycles.map((c) => {
-                    const on = assigned.has(c.id);
-                    const isBusy = busy === `c${c.id}`;
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={on}
-                        data-level="sub"
-                        disabled={busy !== null}
-                        onClick={() => toggleCycle(c)}
-                        title={on ? "Click to remove from this athlete" : "Assign to this athlete"}
-                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm outline-none transition disabled:cursor-wait ${on
-                          ? "bg-[#B4E3BD]/10 text-[#B4E3BD] hover:bg-[#B4E3BD]/15 focus-visible:bg-[#B4E3BD]/15"
-                          : "text-gray-200 hover:bg-white/5 focus-visible:bg-white/5"
-                          }`}
-                      >
-                        <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-                          {isBusy ? <Spinner /> : on ? <Ico name="check" size={14} stroke={2.6} /> : null}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate font-medium">{c.name}</span>
-                        <span className="shrink-0 text-[11px] text-gray-500">{c.is_default ? "Default" : `${c.day_count}d`}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
+        <Ico name="cycles" size={17} className="shrink-0 text-[#B4E3BD]" />
+        <span className="min-w-0 flex-1">
+          <span className="block">Assign cycle</span>
+          {!isMember && (
+            <span className="block text-[11px] font-normal text-gray-500">
+              {ROLE_META[athlete.role].plural} already see every cycle
+            </span>
+          )}
+        </span>
+        <Ico name="right" size={15} className="shrink-0 text-gray-500" />
+      </button>
 
       {/* Change role */}
       <div
@@ -1400,6 +1340,8 @@ export default function DashboardPage() {
   const [confirmDefault, setConfirmDefault] = useState<TrainingCycle | null>(null);
   const [defaultBusy, setDefaultBusy] = useState(false);
   const [dayMenu, setDayMenu] = useState<{ day: number; x: number; y: number } | null>(null);
+  const [assignTarget, setAssignTarget] = useState<Athlete | null>(null);
+  const [centerTick, setCenterTick] = useState(0);
   const [clipboard, setClipboard] = useState<DayClipboard | null>(null);
   const [confirmDeleteDay, setConfirmDeleteDay] = useState<number | null>(null);
   const [confirmPasteDay, setConfirmPasteDay] = useState<number | null>(null);
@@ -1414,6 +1356,36 @@ export default function DashboardPage() {
     () => new Set(Object.keys(cycleWorkouts).map(Number)),
     [cycleWorkouts]
   );
+
+  // ─── "Today" in the day slider ────────────────────────────────────
+  // Computed once per page load; a tab left open across midnight keeps
+  // highlighting the day it opened on, which is fine for a training log.
+  const todayIso = useMemo(() => todayLocalIso(), []);
+
+  /** The day number `today` falls on inside `cycle`, or null if today is outside the cycle's range (or it has no start date). Used for the "Today" badge/styling — never clamped. */
+  const cycleTodayDay = useCallback(
+    (cycle: Pick<TrainingCycle, "start_date" | "day_count"> | null | undefined): number | null => {
+      if (!cycle?.start_date) return null;
+      const diff = daysBetweenIso(cycle.start_date, todayIso);
+      if (Number.isNaN(diff)) return null;
+      const day = diff + 1;
+      return day >= 1 && day <= cycle.day_count ? day : null;
+    },
+    [todayIso]
+  );
+
+  /** Day to land on when opening a cycle: today's day if inside the cycle, else the nearest edge (day 1 if the cycle hasn't started, the last day if it's over). */
+  const cycleOpenDay = useCallback(
+    (cycle: Pick<TrainingCycle, "start_date" | "day_count"> | null | undefined): number => {
+      if (!cycle?.start_date) return 1;
+      const diff = daysBetweenIso(cycle.start_date, todayIso);
+      if (Number.isNaN(diff)) return 1;
+      return Math.min(Math.max(diff + 1, 1), Math.max(cycle.day_count, 1));
+    },
+    [todayIso]
+  );
+
+  const todayDayNumber = useMemo(() => cycleTodayDay(selectedCycle), [cycleTodayDay, selectedCycle]);
 
   // Keep the clipboard when the page is refreshed (this browser tab only).
   useEffect(() => {
@@ -1447,7 +1419,7 @@ export default function DashboardPage() {
           const initial = data.find((c) => c.is_default) ?? [...data].sort((a, b) => b.id - a.id)[0];
           setSelectedCycleId(initial.id);
           setCycleDayCount(initial.day_count);
-          setSelectedDayNumber(1);
+          setSelectedDayNumber(cycleOpenDay(initial));
         }
       } catch {
         /* the empty state covers this */
@@ -1487,9 +1459,15 @@ export default function DashboardPage() {
     if (!selectedCycleId) return;
     let cancelled = false;
     const jump = jumpRef.current?.cycleId === selectedCycleId ? jumpRef.current : null;
-    const from = blockStart(jump?.day ?? 1);
+    // Open on today's workout (or the nearest edge of the cycle) when no
+    // explicit jump (e.g. a notification) asked for a specific day.
+    const targetDay = jump
+      ? Math.min(Math.max(1, jump.day), Math.max(1, cycleDayCount))
+      : cycleOpenDay(selectedCycle);
+    const from = blockStart(targetDay);
     const to = Math.min(cycleDayCount, from + BLOCK_DAYS - 1);
     setWin({ from, to });
+    setSelectedDayNumber(targetDay);
     (async () => {
       setLoadingCycleWorkouts(true);
       setCycleLoadError(null);
@@ -1678,7 +1656,7 @@ export default function DashboardPage() {
     if (cycle.id === selectedCycleId) return;
     setSelectedCycleId(cycle.id);
     setCycleDayCount(cycle.day_count);
-    setSelectedDayNumber(1);
+    setSelectedDayNumber(cycleOpenDay(cycle));
     setCycleWorkouts({});
     setCycleRenaming(false);
     setCycleError(null);
@@ -1744,11 +1722,12 @@ export default function DashboardPage() {
         const next = [...remaining].sort((a, b) => b.id - a.id)[0];
         setSelectedCycleId(next.id);
         setCycleDayCount(next.day_count);
+        setSelectedDayNumber(cycleOpenDay(next));
       } else {
         setSelectedCycleId(null);
         setCycleDayCount(30);
+        setSelectedDayNumber(1);
       }
-      setSelectedDayNumber(1);
       setCycleWorkouts({});
       cancelEditing();
     } catch (err) {
@@ -1851,6 +1830,38 @@ export default function DashboardPage() {
   function openDayMenu(day: number, anchor: { x: number; y: number }) {
     if (!isCoach || isEditing || dayBusy) return;
     setDayMenu({ day, x: anchor.x, y: anchor.y });
+  }
+
+  /** Coach action: make `day` today's workout. The cycle's start date shifts
+   * so every day gets its new date (for the default cycle this applies to
+   * every athlete). */
+  async function handleSetDayToday(day: number) {
+    if (!selectedCycle || !isCoach || dayBusy) return;
+    const cycleId = selectedCycle.id;
+    setDayBusy(true);
+    setCycleError(null);
+    try {
+      const updated = await api.post<TrainingCycle>(
+        `/cycles/${cycleId}/days/${day}/set-today`,
+        { today: todayIso }
+      );
+      if (activeCycleRef.current !== cycleId) return;
+      setCycles((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      // The held day is now today — show it (load its block first if needed).
+      await handleSelectDay(day);
+      setCenterTick((k) => k + 1);
+      const dateLabel = updated.start_date ? formatJalali(dayNumberToIso(updated.start_date, day)) : "";
+      notify(
+        "success",
+        updated.is_default
+          ? `Day ${day}${dateLabel ? ` (${dateLabel})` : ""} is now today's workout for everyone`
+          : `Day ${day}${dateLabel ? ` (${dateLabel})` : ""} is now today's workout — dates updated`
+      );
+    } catch (err) {
+      notify("error", getErrorMessage(err, "Could not set today's workout."));
+    } finally {
+      setDayBusy(false);
+    }
   }
 
   function handleCopyDay(day: number) {
@@ -2456,6 +2467,13 @@ export default function DashboardPage() {
   function renderWorkoutArea() {
     if (!selectedCycle) return null;
 
+    const selectedDayIso = selectedCycle.start_date
+      ? dayNumberToIso(selectedCycle.start_date, selectedDayNumber)
+      : "";
+    const selectedDateLabel = selectedDayIso ? formatJalali(selectedDayIso) : "";
+    const selectedDateFull = selectedDayIso ? formatJalaliFull(selectedDayIso) : "";
+    const isSelectedToday = todayDayNumber === selectedDayNumber;
+
     const header = (
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
@@ -2469,9 +2487,19 @@ export default function DashboardPage() {
             <Ico name="left" size={16} />
           </button>
           <div className="px-1">
-            <h2 className="text-lg font-bold leading-tight text-white">Day {selectedDayNumber}</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-bold leading-tight text-white">
+                {selectedDateLabel || `Day ${selectedDayNumber}`}
+              </h2>
+              {isSelectedToday && (
+                <span className="rounded-full bg-[#B4E3BD] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-black">
+                  Today
+                </span>
+              )}
+            </div>
             <p className="text-xs text-gray-500">
-              Week {Math.floor((selectedDayNumber - 1) / DAYS_PER_WEEK) + 1} · {selectedCycle.name}
+              Day {selectedDayNumber}
+              {selectedDateFull ? ` · ${selectedDateFull}` : ""} · {selectedCycle.name}
             </p>
           </div>
           <button
@@ -2557,7 +2585,9 @@ export default function DashboardPage() {
             <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[#B4E3BD]/10 text-[#B4E3BD]">
               <Ico name="clipboard" size={22} />
             </span>
-            <p className="text-sm font-semibold text-gray-200">Day {selectedDayNumber} has no workout yet</p>
+            <p className="text-sm font-semibold text-gray-200">
+              {selectedDateLabel ? `${selectedDateLabel} has no workout yet` : `Day ${selectedDayNumber} has no workout yet`}
+            </p>
             <p className="mt-1 max-w-xs text-sm text-gray-500">
               {isCoach
                 ? "Add a title and sections to program this day."
@@ -2955,6 +2985,9 @@ export default function DashboardPage() {
                   onAddDays={isCoach ? handleAddDays : undefined}
                   onDayMenu={isCoach ? openDayMenu : undefined}
                   menuDay={dayMenu?.day ?? null}
+                  startDate={selectedCycle.start_date}
+                  todayDay={todayDayNumber}
+                  centerOn={centerTick}
                 />
               </div>
               {isCoach && (
@@ -2977,7 +3010,7 @@ export default function DashboardPage() {
                     </div>
                   )}
                   <p className="px-1 text-[11px] text-gray-600">
-                    Right-click a day (or hold it on your phone) to add, delete, copy or paste.
+                    Right-click a day (or hold it on your phone) to add, delete, copy, paste, or set it as today&apos;s workout.
                   </p>
                 </div>
               )}
@@ -3150,6 +3183,10 @@ export default function DashboardPage() {
         <DayContextMenu
           key={`${dayMenu.day}-${dayMenu.x}-${dayMenu.y}`}
           day={dayMenu.day}
+          dateLabel={
+            selectedCycle.start_date ? formatJalali(dayNumberToIso(selectedCycle.start_date, dayMenu.day)) : null
+          }
+          isToday={todayDayNumber === dayMenu.day}
           anchor={{ x: dayMenu.x, y: dayMenu.y }}
           cycleName={selectedCycle.name}
           dayCount={cycleDayCount}
@@ -3159,6 +3196,7 @@ export default function DashboardPage() {
           clipboard={clipboard}
           busy={dayBusy}
           onClose={() => setDayMenu(null)}
+          onSetToday={() => { const d = dayMenu.day; setDayMenu(null); handleSetDayToday(d); }}
           onInsert={() => { const d = dayMenu.day; setDayMenu(null); handleInsertDay(d); }}
           onCopy={() => { const d = dayMenu.day; setDayMenu(null); handleCopyDay(d); }}
           onPaste={() => { const d = dayMenu.day; setDayMenu(null); handlePasteDay(d); }}
@@ -3205,12 +3243,19 @@ export default function DashboardPage() {
           athlete={menu.athlete}
           anchor={{ x: menu.x, y: menu.y }}
           actor={currentUser}
-          cycles={cycles}
           onClose={closeMenu}
           onRoleChanged={handleRoleChanged}
+          onAssignCycle={setAssignTarget}
           notify={notify}
         />
       )}
+      <AssignCycleModal
+        open={assignTarget !== null}
+        onClose={() => setAssignTarget(null)}
+        athlete={assignTarget}
+        cycles={sortedCycles}
+        notify={notify}
+      />
       {toast && <ToastView key={toast.id} toast={toast} onClose={() => setToast(null)} />}
     </main>
   );
