@@ -1404,7 +1404,9 @@ export default function DashboardPage() {
   const [confirmDeleteDay, setConfirmDeleteDay] = useState<number | null>(null);
   const [confirmPasteDay, setConfirmPasteDay] = useState<number | null>(null);
   const [dayBusy, setDayBusy] = useState(false);
-
+  const [allProgrammed, setAllProgrammed] = useState<number[] | null>(null);
+  const programmedCycleRef = useRef<number | null>(null);
+  const [confirmRemoveDays, setConfirmRemoveDays] = useState<{ newCount: number; removing: number } | null>(null);
   const sortedCycles = useMemo(() => [...cycles].sort((a, b) => b.id - a.id), [cycles]);
   const selectedCycle = cycles.find((c) => c.id === selectedCycleId) ?? null;
   const selectedCycleWorkout: CycleWorkout | null = cycleWorkouts[selectedDayNumber] ?? null;
@@ -1459,6 +1461,28 @@ export default function DashboardPage() {
   }, [currentUser]);
 
   // Load the workouts of the selected cycle.
+  // True count for the WHOLE cycle, independent of which days are loaded.
+  useEffect(() => {
+    if (!selectedCycleId) {
+      setAllProgrammed(null);
+      return;
+    }
+    if (programmedCycleRef.current !== selectedCycleId) {
+      programmedCycleRef.current = selectedCycleId;
+      setAllProgrammed(null);
+    }
+    let cancelled = false;
+    api
+      .get<{ days: number[] }>(`/cycles/${selectedCycleId}/programmed-days`)
+      .then((r) => {
+        if (!cancelled) setAllProgrammed(r.days);
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCycleId, cycleWorkouts, cycleDayCount]);
+
   useEffect(() => {
     if (!selectedCycleId) return;
     let cancelled = false;
@@ -1753,11 +1777,26 @@ export default function DashboardPage() {
     }
   }
 
-  async function handleRemoveDays() {
+  function handleRemoveDays() {
     if (!selectedCycle) return;
-    setCycleError(null);
+    if (isEditing) {
+      notify("error", "Save or cancel the workout you're editing first.");
+      return;
+    }
     const newCount = Math.max(BLOCK_DAYS, selectedCycle.day_count - ADD_DAYS_STEP);
     if (newCount >= selectedCycle.day_count) return;
+    setConfirmRemoveDays({
+      newCount,
+      removing: allProgrammed ? allProgrammed.filter((d) => d > newCount).length : -1,
+    });
+  }
+
+  async function executeRemoveDays() {
+    const target = confirmRemoveDays;
+    setConfirmRemoveDays(null);
+    if (!selectedCycle || !target) return;
+    const newCount = target.newCount;
+    setCycleError(null);
     try {
       const updated = await updateCycle(selectedCycle.id, { day_count: newCount });
       setCycleDayCount(updated.day_count);
@@ -1766,7 +1805,6 @@ export default function DashboardPage() {
       const nextSelected = Math.min(selectedDayNumber, newCount);
       setSelectedDayNumber(nextSelected);
 
-      // The loaded window reaches past the new end → reload the block around the selected day.
       if (win.to > newCount) {
         const from = blockStart(nextSelected);
         const to = Math.min(newCount, from + BLOCK_DAYS - 1);
@@ -2670,9 +2708,8 @@ export default function DashboardPage() {
   }
 
   function renderTrainingCyclesView() {
-    const programmedCount = programmedDays.size;
-    const loadedDays = win.to - win.from + 1;
-    const progress = loadedDays > 0 ? Math.min(100, Math.round((programmedCount / loadedDays) * 100)) : 0;
+    const programmedCount = allProgrammed?.length ?? 0;
+    const progress = cycleDayCount > 0 ? Math.min(100, Math.round((programmedCount / cycleDayCount) * 100)) : 0;
 
     return (
       <div className="px-5 py-8 sm:px-8 sm:py-10">
@@ -2842,10 +2879,9 @@ export default function DashboardPage() {
                     )}
 
                     <p className="mt-1 text-sm text-gray-500">
-                      {programmedCount} of {win.to - win.from + 1} days programmed
-                      {cycleDayCount > win.to - win.from + 1
-                        ? ` (days ${win.from}–${win.to} of ${cycleDayCount})`
-                        : ""}
+                      {allProgrammed === null
+                        ? "Counting programmed days…"
+                        : `${programmedCount} of ${cycleDayCount} days programmed`}
                     </p>
                   </div>
 
@@ -2866,7 +2902,7 @@ export default function DashboardPage() {
                         {ADD_DAYS_STEP} days
                       </GhostButton>
 
-                      <GhostButton onClick={handleRemoveDays}>
+                      <GhostButton onClick={handleRemoveDays} disabled={selectedCycle.day_count <= BLOCK_DAYS}>
                         <Ico name="down" size={13} />
                         {ADD_DAYS_STEP} days
                       </GhostButton>
@@ -3075,6 +3111,25 @@ export default function DashboardPage() {
         onCancel={() => setConfirmDeleteCycle(false)}
       />
 
+      <ConfirmDialog
+        open={confirmRemoveDays !== null}
+        title="Remove days"
+        message={
+          confirmRemoveDays
+            ? `Remove days ${confirmRemoveDays.newCount + 1}–${selectedCycle?.day_count ?? ""}? ${confirmRemoveDays.removing > 0
+              ? `The ${confirmRemoveDays.removing} programmed ${confirmRemoveDays.removing === 1 ? "workout" : "workouts"} on those days, with the athletes' logs and comments on them, will be permanently deleted. `
+              : confirmRemoveDays.removing === 0
+                ? "Those days are empty. "
+                : "Any workouts on those days, with their logs and comments, will be permanently deleted. "
+            }This cannot be undone.`
+            : ""
+        }
+        confirmLabel="Remove days"
+        onConfirm={executeRemoveDays}
+        onCancel={() => setConfirmRemoveDays(null)}
+      />
+
+      
       <ConfirmDialog
         open={confirmDefault !== null}
         title={confirmDefault?.is_default ? "Remove default cycle" : "Make default cycle"}

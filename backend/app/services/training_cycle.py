@@ -36,20 +36,33 @@ async def create_cycle(
     return cycle
 
 
+
 async def update_cycle(
     db: AsyncSession, cycle_id: int, data: TrainingCycleUpdate
 ) -> TrainingCycle | None:
-    cycle = await get_cycle_by_id(db, cycle_id)
+    cycle = (
+        await db.execute(
+            select(TrainingCycle).where(TrainingCycle.id == cycle_id).with_for_update()
+        )
+    ).scalar_one_or_none()
     if cycle is None:
         return None
     if data.name is not None:
         cycle.name = data.name
     if data.day_count is not None:
-        cycle.day_count = data.day_count
+        new_count = min(data.day_count, MAX_CYCLE_DAYS)
+        if new_count != cycle.day_count:
+            # Everything past the shorter of the old and new length goes.
+            await db.execute(
+                sa_delete(Workout).where(
+                    Workout.cycle_id == cycle_id,
+                    Workout.day_number > min(cycle.day_count, new_count),
+                )
+            )
+            cycle.day_count = new_count
     await db.flush()
     await db.refresh(cycle)
     return cycle
-
 
 async def delete_cycle(db: AsyncSession, cycle_id: int) -> bool:
     cycle = await get_cycle_by_id(db, cycle_id)

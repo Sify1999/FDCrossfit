@@ -122,13 +122,6 @@ async def remove_cycle_default(
     return TrainingCycleRead.model_validate(cycle)
 
 
-# ─────────────────────────────────────────────────────────────────────────
-# 3) app/routers/training_cycles.py
-#    - add to the schema import:   AppendCycleResult
-#    - add to the services import: append_cycle, CycleAppendError
-#    - (IntegrityError is already imported from the default-cycle change)
-#    - ADD this endpoint (e.g. right after remove_cycle_default)
-# ─────────────────────────────────────────────────────────────────────────
 @router.post("/{cycle_id}/append/{source_id}", response_model=AppendCycleResult)
 async def append_cycle_endpoint(
     cycle_id: int,
@@ -157,6 +150,17 @@ async def append_cycle_endpoint(
 
 
 # ─── Cycle Day Workouts ──────────────────────────────────────────────────
+@router.get("/{cycle_id}/programmed-days")
+async def get_programmed_days(cycle_id: int, db: AsyncSession = Depends(get_db)) -> dict:
+    cycle = await get_cycle_by_id(db, cycle_id)
+    if cycle is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Cycle not found")
+    rows = await db.execute(
+        select(Workout.day_number)
+        .where(Workout.cycle_id == cycle_id, Workout.day_number >= 1, Workout.day_number <= cycle.day_count)
+        .order_by(Workout.day_number)
+    )
+    return {"days": list(rows.scalars().all())}
 
 
 @router.get("/{cycle_id}/workouts", response_model=list[WorkoutRead])
@@ -192,6 +196,8 @@ async def upsert_cycle_day_workout(
                             "day_number must be >= 1")
     cycle = await get_cycle_by_id(db, cycle_id)
     if cycle is None:
+        if day_number > cycle.day_count:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "That day is outside this cycle.")
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Cycle not found")
     sections_dump = [s.model_dump() for s in data.sections]
     workout = await upsert_cycle_workout(
