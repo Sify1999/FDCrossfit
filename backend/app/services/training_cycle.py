@@ -120,8 +120,11 @@ async def upsert_cycle_workout(
     coach_name: str | None,
     sections: list[dict],
     created_by_id: int | None,
+    is_rest_day: bool = False,
 ) -> Workout:
     workout = await get_cycle_workout_by_day(db, cycle_id, day_number)
+    if is_rest_day:
+        sections = []
     if workout is None:
         workout = Workout(
             cycle_id=cycle_id,
@@ -129,6 +132,7 @@ async def upsert_cycle_workout(
             title=title,
             coach_name=coach_name,
             sections=sections,
+            is_rest_day=is_rest_day,
             created_by_id=created_by_id,
         )
         db.add(workout)
@@ -136,6 +140,7 @@ async def upsert_cycle_workout(
         workout.title = title
         workout.coach_name = coach_name
         workout.sections = sections
+        workout.is_rest_day = is_rest_day
     await db.flush()
     await db.refresh(workout)
     return workout
@@ -272,6 +277,7 @@ async def append_cycle(
                 coach_name=w.coach_name,
                 sections=copy.deepcopy(w.sections or []),  # independent copy
                 created_by_id=created_by_id,
+                is_rest_day=w.is_rest_day,
             )
         )
 

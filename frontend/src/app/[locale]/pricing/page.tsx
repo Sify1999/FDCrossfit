@@ -1,8 +1,7 @@
 import { useTranslations } from "next-intl";
 
 // Same WhatsApp group the homepage "Book a Free Session" button uses.
-const WHATSAPP_GROUP_URL = "https://chat.whatsapp.com/ITsBuTpbiIAEILOjaMgyQC";
-
+const WHATSAPP_GROUP_URL = "https://wa.me/989102901448";
 const PLANS = [
   {
     key: "basic",

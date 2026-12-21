@@ -61,6 +61,9 @@ const ICON_PATHS = {
   alert: "M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z",
   clipboard: "M9 4h6M9 2h6a1 1 0 0 1 1 1v2H8V3a1 1 0 0 1 1-1ZM8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6M9 16h4",
   bell: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0",
+  moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z",
+  arrow: "m6 9 6 6 6-6",
+  question: "M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3m.1 4h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
 } as const;
 
 type IconName = keyof typeof ICON_PATHS;
@@ -110,6 +113,17 @@ type Workout = {
   title: string;
   coachName?: string;
   sections: WorkoutSection[];
+  isRestDay?: boolean;
+};
+
+type CycleWorkout = {
+  id: number;
+  title: string;
+  coach_name: string | null;
+  sections: WorkoutSection[];
+  cycle_id: number;
+  day_number: number;
+  is_rest_day: boolean;
 };
 
 type TrainingCycle = {
@@ -123,14 +137,6 @@ type TrainingCycle = {
   is_default: boolean;
 };
 
-type CycleWorkout = {
-  id: number;
-  title: string;
-  coach_name: string | null;
-  sections: WorkoutSection[];
-  cycle_id: number;
-  day_number: number;
-};
 
 type Athlete = {
   id: number;
@@ -188,12 +194,13 @@ async function fetchCycleWorkouts(
 async function persistCycleWorkout(
   cycleId: number,
   dayNumber: number,
-  workout: Workout
+  workout: Workout,
 ): Promise<CycleWorkout> {
   return api.put<CycleWorkout>(`/cycles/${cycleId}/days/${dayNumber}`, {
     title: workout.title,
     coach_name: workout.coachName || null,
     sections: workout.sections,
+    is_rest_day: workout.isRestDay ?? false,
   });
 }
 
@@ -309,6 +316,7 @@ function DaySlider({
   total,
   selected,
   programmed,
+  restDays,
   onSelect,
   onLoadPrev,
   onLoadNext,
@@ -332,6 +340,8 @@ function DaySlider({
   total: number;
   selected: number;
   programmed: Set<number>;
+  /** Days that are rest days (shown with a moon instead of the dot) */
+  restDays?: Set<number>;
   onSelect: (day: number) => void;
   onLoadPrev: () => void;
   onLoadNext: () => void;
@@ -634,6 +644,7 @@ function DaySlider({
         {days.map((day) => {
           const isSelected = day === selected;
           const hasWorkout = programmed.has(day);
+          const isRestDay = !!restDays?.has(day);
           const isToday = todayDay === day;
           const iso = startDate ? dayNumberToIso(startDate, day) : "";
           const j = iso ? isoToJalali(iso) : null;
@@ -656,7 +667,7 @@ function DaySlider({
               data-day={day}
               draggable={false}
               aria-pressed={isSelected}
-              aria-label={`${fullDate}${isToday ? ", today" : ""}${hasWorkout ? ", programmed" : ", empty"}`}
+              aria-label={`${fullDate}${isToday ? ", today" : ""}${isRestDay ? ", rest day" : hasWorkout ? ", programmed" : ", empty"}`}
               className={`relative flex min-w-[72px] shrink-0 flex-col items-center rounded-2xl border px-3 py-3 text-center transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B4E3BD]/60 ${isSelected
                 ? "border-[#B4E3BD] bg-[#B4E3BD] text-black shadow-[0_8px_25px_rgba(180,227,189,0.18)]"
                 : isToday
@@ -681,10 +692,18 @@ function DaySlider({
               <span className="mt-1 text-xl font-bold leading-none tabular-nums">
                 {j ? j.jd : day}
               </span>
-              <span
-                className={`mt-2 h-1.5 w-1.5 rounded-full ${hasWorkout ? (isSelected ? "bg-black/60" : "bg-[#B4E3BD]") : "bg-transparent ring-1 ring-inset ring-gray-700"
-                  }`}
-              />
+              {isRestDay ? (
+                <Ico
+                  name="moon"
+                  size={11}
+                  className={`mt-1.5 ${isSelected ? "text-black/70" : "text-[#B4E3BD]"}`}
+                />
+              ) : (
+                <span
+                  className={`mt-2 h-1.5 w-1.5 rounded-full ${hasWorkout ? (isSelected ? "bg-black/60" : "bg-[#B4E3BD]") : "bg-transparent ring-1 ring-inset ring-gray-700"
+                    }`}
+                />
+              )}
             </button>
           );
         })}
@@ -781,6 +800,47 @@ function sectionTag(s: any): string {
   if (s.type === "single") return "Single";
   if (s.type === "complex") return "Complex";
   return "Notes";
+}
+
+function RestDayCard({
+  isCoach,
+  busy,
+  onChange,
+  onRemove,
+}: {
+  isCoach: boolean;
+  busy: boolean;
+  onChange: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className="relative overflow-hidden rounded-3xl border border-[#B4E3BD]/20 bg-gradient-to-br from-[#16201a] via-gray-900 to-gray-950 px-6 py-12 text-center sm:py-16">
+      <div
+        aria-hidden
+        className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-[#B4E3BD]/10 blur-3xl"
+      />
+      <span className="relative mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-[#B4E3BD]/30 bg-[#B4E3BD]/10 text-[#B4E3BD]">
+        <Ico name="moon" size={28} />
+      </span>
+      <h3 className="relative mt-5 text-3xl font-black tracking-tight text-white">Rest day</h3>
+      <p className="relative mx-auto mt-2 max-w-xs text-sm leading-relaxed text-gray-400">
+        No training today. Recover, hydrate and sleep well — see you at the next session.
+      </p>
+
+      {isCoach && (
+        <div className="relative mt-7 flex flex-wrap items-center justify-center gap-2">
+          <GhostButton onClick={onChange} disabled={busy}>
+            <Ico name="pencil" size={13} />
+            Change to workout
+          </GhostButton>
+          <GhostButton danger onClick={onRemove} disabled={busy}>
+            <Ico name="trash" size={13} />
+            Remove rest day
+          </GhostButton>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function SectionBlock({ section }: { section: any }) {
@@ -1356,6 +1416,10 @@ export default function DashboardPage() {
     () => new Set(Object.keys(cycleWorkouts).map(Number)),
     [cycleWorkouts]
   );
+  const restDaySet = useMemo(
+    () => new Set(Object.values(cycleWorkouts).filter((w) => w.is_rest_day).map((w) => w.day_number)),
+    [cycleWorkouts]
+  );
 
   // ─── "Today" in the day slider ────────────────────────────────────
   // Computed once per page load; a tab left open across midnight keeps
@@ -1557,8 +1621,9 @@ export default function DashboardPage() {
 
   function startCycleEditing() {
     setSaveError(null);
+    // A rest day has no content to edit — "Change to workout" starts from a blank draft.
     setDraft(
-      selectedCycleWorkout
+      selectedCycleWorkout && !selectedCycleWorkout.is_rest_day
         ? {
           title: selectedCycleWorkout.title,
           coachName: selectedCycleWorkout.coach_name ?? undefined,
@@ -1577,6 +1642,7 @@ export default function DashboardPage() {
       const saved = await persistCycleWorkout(selectedCycleId, selectedDayNumber, {
         ...draft,
         title: draft.title.trim() || "Untitled workout",
+        isRestDay: false,
       });
       setCycleWorkouts((prev) => ({ ...prev, [saved.day_number]: saved }));
       setIsEditing(false);
@@ -1604,6 +1670,25 @@ export default function DashboardPage() {
       setDraft(null);
     } catch (err) {
       setSaveError(getErrorMessage(err, "Failed to delete workout. Please try again."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function addRestDay() {
+    if (!selectedCycleId || saving) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const saved = await persistCycleWorkout(selectedCycleId, selectedDayNumber, {
+        title: "Rest Day",
+        sections: [],
+        isRestDay: true,
+      });
+      setCycleWorkouts((prev) => ({ ...prev, [saved.day_number]: saved }));
+      notify("success", `Day ${selectedDayNumber} is now a rest day`);
+    } catch (err) {
+      notify("error", getErrorMessage(err, "Could not set the rest day."));
     } finally {
       setSaving(false);
     }
@@ -1873,6 +1958,7 @@ export default function DashboardPage() {
       sections: JSON.parse(JSON.stringify(w.sections)), // independent copy
       fromCycleName: selectedCycle.name,
       fromDay: day,
+      isRestDay: w.is_rest_day,
     });
     notify("success", `Copied day ${day} — “${w.title}”`);
   }
@@ -1886,6 +1972,7 @@ export default function DashboardPage() {
         title: clipboard.title,
         coachName: clipboard.coachName ?? undefined,
         sections: clipboard.sections,
+        isRestDay: clipboard.isRestDay,
       });
       if (activeCycleRef.current !== cycleId) return; // switched cycles meanwhile
       setCycleWorkouts((prev) => ({ ...prev, [saved.day_number]: saved }));
@@ -2282,6 +2369,100 @@ export default function DashboardPage() {
               <p className="mt-2 text-sm font-semibold text-white">{memberSince}</p>
             </div>
           </div>
+          {/* GUIDE */}
+          <details dir="rtl" className="group mt-5 overflow-hidden rounded-2xl border border-gray-800 bg-gray-900/60 font-body-fa">
+
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-5 transition hover:bg-gray-800/40 [&::-webkit-details-marker]:hidden [&::marker]:content-['']">
+
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#B4E3BD]/10 text-[#B4E3BD]">
+                  <Ico name="question" size={26} />
+                </div>
+
+                <div>
+                  <p className="font-bold text-white">راهنمای برنامه‌ها</p>
+                  <p className="mt-1 text-xs text-gray-500">
+                    آشنایی با نحوه استفاده از پنل کاربری
+                  </p>
+                </div>
+              </div>
+
+              <Ico
+                name="arrow"
+                size={18}
+                className="shrink-0 text-gray-500 transition-transform duration-300 group-open:rotate-180"
+              />
+
+            </summary>
+
+            <div className="border-t border-gray-800 px-5 py-6 text-right">
+              <p className="mb-6 text-sm leading-7 text-gray-400">
+                برای شروع تمرین، کافی است مراحل زیر را به ترتیب دنبال کنید.
+                تمام بخش‌های موردنیاز برای مشاهده برنامه، ثبت عملکرد و
+                پیگیری پیشرفت شما در این پنل قرار دارند.
+              </p>
+
+              <div className="space-y-6">
+
+                {[
+                  {
+                    number: "01",
+                    title: "مشاهده برنامه تمرینی",
+                    subtitle: "Training Cycles",
+                    description:
+                      "برنامه‌های تمرینی شما توسط مربی در این بخش قرار می‌گیرند. وارد برنامه شوید و روز تمرینی موردنظر خود را انتخاب کنید تا حرکات، تعداد تکرارها و توضیحات هر تمرین را مشاهده کنید.",
+                  },
+                  {
+                    number: "02",
+                    title: "ثبت عملکرد تمرین",
+                    subtitle: "Log Workout",
+                    description:
+                      "پس از انجام تمرین، وارد بخش ثبت عملکرد شوید و نتایج خود را برای همان روز ثبت کنید. با این کار، عملکرد شما ذخیره می‌شود و مربی‌تان می‌تواند روند تمرین و پیشرفت شما را بررسی کند.",
+                  },
+                  {
+                    number: "03",
+                    title: "مشاهده و ثبت رکوردها",
+                    subtitle: "My Records",
+                    description:
+                      "در این بخش می‌توانید رکوردهای شخصی خود را مشاهده و رکوردهای جدیدتان را ثبت کنید. با ثبت منظم رکوردها، می‌توانید پیشرفت خود را در طول زمان دنبال کنید.",
+                  },
+                ].map((step) => (
+                  <div key={step.number} className="flex gap-4">
+
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#B4E3BD]/20 bg-[#B4E3BD]/10 text-xs font-bold tabular-nums text-[#B4E3BD]">
+                      {step.number}
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-sm font-bold text-white">
+                        {step.title}
+                      </h3>
+
+                      <p className="mt-0.5 text-[11px] font-medium tracking-wide text-[#B4E3BD]/90">
+                        {step.subtitle}
+                      </p>
+
+                      <p className="mt-2 text-sm leading-7 text-gray-400">
+                        {step.description}
+                      </p>
+                    </div>
+
+                  </div>
+                ))}
+
+              </div>
+
+              <div className="mt-7 rounded-xl border border-[#B4E3BD]/15 bg-[#B4E3BD]/5 p-4">
+                <p className="text-sm font-bold text-[#B4E3BD]">
+                  یک پیشنهاد برای شما
+                </p>
+                <p className="mt-1 text-xs leading-6 text-gray-400">
+                  بعد از هر جلسه تمرین، عملکرد خود را ثبت کنید تا
+                  هم شما و هم مربی‌تان بتوانید روند پیشرفتتان را دنبال کنید.
+                </p>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
     );
@@ -2473,6 +2654,7 @@ export default function DashboardPage() {
     const selectedDateLabel = selectedDayIso ? formatJalali(selectedDayIso) : "";
     const selectedDateFull = selectedDayIso ? formatJalaliFull(selectedDayIso) : "";
     const isSelectedToday = todayDayNumber === selectedDayNumber;
+    const isRest = !!selectedCycleWorkout?.is_rest_day;
 
     const header = (
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -2514,7 +2696,7 @@ export default function DashboardPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!isEditing && !loadingCycleWorkouts && selectedCycleWorkout && (
+          {!isEditing && !loadingCycleWorkouts && selectedCycleWorkout && !isRest && (
             <PrimaryButton onClick={() => setLogModalOpen(true)} className="!px-4 !py-1.5 !text-xs">
               <Ico name="clipboard" size={14} />
               Log workout
@@ -2526,7 +2708,7 @@ export default function DashboardPage() {
               Athletes
             </GhostButton>
           )}
-          {isCoach && !isEditing && !loadingCycleWorkouts && selectedCycleWorkout && (
+          {isCoach && !isEditing && !loadingCycleWorkouts && selectedCycleWorkout && !isRest && (
             <GhostButton onClick={startCycleEditing}>
               <Ico name="pencil" size={13} />
               Edit
@@ -2553,8 +2735,20 @@ export default function DashboardPage() {
           </div>
         )}
 
+        {/* Rest day view */}
+        {!loadingCycleWorkouts && !cycleLoadError && !isEditing && selectedCycleWorkout && isRest && (
+          <div key={`${selectedCycle.id}-${selectedDayNumber}`} className="animate-[fadeIn_0.3s_ease-out]">
+            <RestDayCard
+              isCoach={isCoach}
+              busy={saving}
+              onChange={startCycleEditing}
+              onRemove={deleteWorkout}
+            />
+          </div>
+        )}
+
         {/* Read view */}
-        {!loadingCycleWorkouts && !cycleLoadError && !isEditing && selectedCycleWorkout && (
+        {!loadingCycleWorkouts && !cycleLoadError && !isEditing && selectedCycleWorkout && !isRest && (
           <div key={`${selectedCycle.id}-${selectedDayNumber}`} className="animate-[fadeIn_0.3s_ease-out]">
             <div className="rounded-3xl border border-gray-800 bg-gray-900/80 p-5 sm:p-7">
               <h3 className="text-2xl font-black tracking-tight text-white">{selectedCycleWorkout.title}</h3>
@@ -2590,14 +2784,25 @@ export default function DashboardPage() {
             </p>
             <p className="mt-1 max-w-xs text-sm text-gray-500">
               {isCoach
-                ? "Add a title and sections to program this day."
+                ? "Add a workout to program this day, or mark it as a rest day."
                 : "Your coach hasn't programmed this day. Check back soon."}
             </p>
             {isCoach && (
-              <PrimaryButton onClick={startCycleEditing} className="mt-5">
-                <Ico name="plus" size={15} />
-                Add workout
-              </PrimaryButton>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+                <PrimaryButton onClick={startCycleEditing} disabled={saving}>
+                  <Ico name="plus" size={15} />
+                  Add workout
+                </PrimaryButton>
+                <button
+                  type="button"
+                  onClick={addRestDay}
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-gray-700 px-5 py-2.5 text-sm font-semibold text-gray-200 transition hover:border-[#B4E3BD]/60 hover:text-[#B4E3BD] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Ico name="moon" size={15} />
+                  Add rest day
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -2722,12 +2927,12 @@ export default function DashboardPage() {
               {selectedCycleWorkout && (
                 <button
                   type="button"
-                  onClick={() => setConfirmDeleteWorkout(true)}
+                  onClick={() => (isRest ? deleteWorkout() : setConfirmDeleteWorkout(true))}
                   disabled={saving}
                   className="ms-auto inline-flex items-center gap-1.5 rounded-full px-4 py-2.5 text-sm font-semibold text-red-400/80 transition hover:text-red-400"
                 >
                   <Ico name="trash" size={15} />
-                  Delete workout
+                  {isRest ? "Remove rest day" : "Delete workout"}
                 </button>
               )}
             </div>
@@ -2978,6 +3183,7 @@ export default function DashboardPage() {
                   total={cycleDayCount}
                   selected={selectedDayNumber}
                   programmed={programmedDays}
+                  restDays={restDaySet}
                   onSelect={handleSelectDay}
                   onLoadPrev={() => loadBlock("prev")}
                   onLoadNext={() => loadBlock("next")}
@@ -3162,7 +3368,7 @@ export default function DashboardPage() {
         onCancel={() => setConfirmRemoveDays(null)}
       />
 
-      
+
       <ConfirmDialog
         open={confirmDefault !== null}
         title={confirmDefault?.is_default ? "Remove default cycle" : "Make default cycle"}

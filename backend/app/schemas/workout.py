@@ -65,6 +65,7 @@ class WorkoutBase(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     coach_name: str | None = Field(default=None, max_length=255)
     sections: list[WorkoutSection] = Field(default_factory=list)
+    is_rest_day: bool = False
 
 
 class WorkoutUpsert(WorkoutBase):

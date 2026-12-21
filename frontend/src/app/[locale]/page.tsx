@@ -50,7 +50,7 @@ export default function HomePage() {
                 start from the same edge as the text above them. */}
             <div className="flex flex-wrap justify-start gap-4">
               <a
-                href="https://chat.whatsapp.com/ITsBuTpbiIAEILOjaMgyQC?s=cl&p=i&mlu=4&ilr=4&iam=2"
+                href="https://wa.me/989102901448"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-black rounded-full bg-[#B4E3BD] px-8 py-3 text-lg font-semibold transition hover:bg-white"

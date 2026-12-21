@@ -211,7 +211,7 @@ async def upsert_cycle_day_workout(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Cycle not found")
     sections_dump = [s.model_dump() for s in data.sections]
     workout = await upsert_cycle_workout(
-        db, cycle_id, day_number, data.title, data.coach_name, sections_dump, created_by_id=current_user.id
+        db, cycle_id, day_number, data.title, data.coach_name, sections_dump, created_by_id=current_user.id , is_rest_day=data.is_rest_day,
     )
     return WorkoutRead.model_validate(workout)
 

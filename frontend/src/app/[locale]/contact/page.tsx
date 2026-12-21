@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useLocale, useTranslations } from "next-intl";
 
-const WHATSAPP_HREF = "https://chat.whatsapp.com/ITsBuTpbiIAEILOjaMgyQC";
+const WHATSAPP_HREF = "https://wa.me/989102901448";
 const PHONE_HREF = "tel:+989102901448";
 const EMAIL = "alirezagh1245@gmail.com";
 const INSTAGRAM_HREF = "https://www.instagram.com/crossfit.fd/";

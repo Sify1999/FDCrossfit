@@ -10,6 +10,7 @@ export type DayClipboard = {
   sections: any[];
   fromCycleName: string;
   fromDay: number;
+  isRestDay?: boolean;
 };
 
 type Props = {
@@ -179,8 +180,8 @@ export default function DayContextMenu({
     dividerBefore?: boolean;
     onSelect: () => void;
   }[] = [
-    ...(onSetToday
-      ? [
+      ...(onSetToday
+        ? [
           {
             key: "today",
             icon: "today" as const,
@@ -192,45 +193,45 @@ export default function DayContextMenu({
             onSelect: onSetToday,
           },
         ]
-      : []),
-    {
-      key: "insert",
-      icon: "plus",
-      label: "Add a new day",
-      hint: canInsert
-        ? `Empty day ${day + 1} — later days move forward by one`
-        : `A cycle can have at most ${maxDays} days`,
-      disabled: !canInsert,
-      onSelect: onInsert,
-    },
-    {
-      key: "copy",
-      icon: "copy",
-      label: "Copy day",
-      hint: hasWorkout ? workoutTitle || "Copy this workout" : "Nothing to copy — this day is empty",
-      disabled: !hasWorkout,
-      onSelect: onCopy,
-    },
-    {
-      key: "paste",
-      icon: "paste",
-      label: "Paste day",
-      hint: clipboard
-        ? `${hasWorkout ? "Replaces day" : "Fills day"} ${day} with “${clipboard.title}”`
-        : "Copy a day first",
-      disabled: !clipboard,
-      onSelect: onPaste,
-    },
-    {
-      key: "delete",
-      icon: "trash",
-      label: "Delete day",
-      hint: canDelete ? `Later days move back by one` : "A cycle needs at least one day",
-      disabled: !canDelete,
-      danger: true,
-      onSelect: onDelete,
-    },
-  ];
+        : []),
+      {
+        key: "insert",
+        icon: "plus",
+        label: "Add a new day",
+        hint: canInsert
+          ? `Empty day ${day + 1} — later days move forward by one`
+          : `A cycle can have at most ${maxDays} days`,
+        disabled: !canInsert,
+        onSelect: onInsert,
+      },
+      {
+        key: "copy",
+        icon: "copy",
+        label: "Copy day",
+        hint: hasWorkout ? workoutTitle || "Copy this workout" : "Nothing to copy — this day is empty",
+        disabled: !hasWorkout,
+        onSelect: onCopy,
+      },
+      {
+        key: "paste",
+        icon: "paste",
+        label: "Paste day",
+        hint: clipboard
+          ? `${hasWorkout ? "Replaces day" : "Fills day"} ${day} with “${clipboard.title}”`
+          : "Copy a day first",
+        disabled: !clipboard,
+        onSelect: onPaste,
+      },
+      {
+        key: "delete",
+        icon: "trash",
+        label: "Delete day",
+        hint: canDelete ? `Later days move back by one` : "A cycle needs at least one day",
+        disabled: !canDelete,
+        danger: true,
+        onSelect: onDelete,
+      },
+    ];
 
   const header = (
     <div className="px-3 pb-2.5 pt-2">
@@ -260,13 +261,11 @@ export default function DayContextMenu({
             data-item
             disabled={it.disabled || busy}
             onClick={it.onSelect}
-            className={`flex w-full items-center gap-3 rounded-xl px-3 text-left outline-none transition disabled:cursor-not-allowed disabled:opacity-40 ${
-              isSheet ? "py-3.5" : "py-2.5"
-            } ${
-              it.danger
+            className={`flex w-full items-center gap-3 rounded-xl px-3 text-left outline-none transition disabled:cursor-not-allowed disabled:opacity-40 ${isSheet ? "py-3.5" : "py-2.5"
+              } ${it.danger
                 ? "text-red-400 hover:bg-red-950/30 focus-visible:bg-red-950/30"
                 : "text-gray-200 hover:bg-white/5 focus-visible:bg-white/5"
-            }`}
+              }`}
           >
             <MenuIcon kind={it.icon} className={`shrink-0 ${it.danger ? "text-red-400" : "text-[#B4E3BD]"}`} />
             <span className="min-w-0 flex-1">
