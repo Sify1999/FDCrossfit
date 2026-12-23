@@ -1,13 +1,41 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+import re
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user, require_coach
 from app.db.session import get_db
 from app.models.user import User, UserRole
-from app.schemas.user import RoleUpdate, UserRead
-from app.services.user import get_user_by_id, list_members
+from app.schemas.user import RoleUpdate, UserPublic, UserRead
+from app.services.message import check_lookup_rate, record_lookup
+from app.services.user import get_user_by_id, get_user_by_username, list_members
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+
+@router.get("/lookup", response_model=UserPublic)
+async def lookup_user(
+    identifier: str = Query(min_length=1, max_length=255, description="Numeric user ID or exact username"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> UserPublic:
+    """Minimal identity lookup for the new-conversation modal. Accepts a
+    numeric user ID or an exact username (case-insensitive). Rate-limited
+    to prevent enumeration."""
+    err = check_lookup_rate(current_user.id)
+    if err:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, err)
+
+    record_lookup(current_user.id)
+
+    if re.fullmatch(r"\d+", identifier):
+        user = await get_user_by_id(db, int(identifier))
+    else:
+        user = await get_user_by_username(db, identifier)
+
+    if user is None or not user.is_active:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+
+    return UserPublic.model_validate(user)
 
 
 @router.get("/me", response_model=UserRead)

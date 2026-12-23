@@ -16,9 +16,12 @@ from app.models.competition_participant import CompetitionParticipant  # noqa: F
 from app.models.competition_stage import CompetitionStage  # noqa: F401, E402
 from app.models.cycle_assignment import CycleAssignment  # noqa: F401, E402
 from app.models.notification import Notification  # noqa: F401, E402
+from app.models.conversation import Conversation, ConversationParticipant  # noqa: F401, E402
+from app.models.message import Message  # noqa: F401, E402
 
 __all__ = [
     "User", "Workout", "TrainingCycle", "AthleteRecord", "Comment", "Movement", "Complex",
     "SectionTemplate", "WorkoutLog", "CompetitionAthlete", "CompetitionEvent", "CompetitionHeat",
     "CompetitionParticipant", "CompetitionStage", "CycleAssignment", "Notification",
+    "Conversation", "ConversationParticipant", "Message",
 ]

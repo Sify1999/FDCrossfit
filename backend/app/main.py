@@ -18,6 +18,7 @@ from app.routers import (
     complexes,
     cycle_assignments,
     health,
+    messages,
     movements,
     notifications,
     section_templates,
@@ -111,6 +112,7 @@ app.include_router(training_cycles.router, prefix="/api", dependencies=cycle_gua
 app.include_router(athlete_records.router, prefix="/api")
 app.include_router(comments.router, prefix="/api", dependencies=write_guard)
 app.include_router(comments.id_comment_router, prefix="/api", dependencies=write_guard)
+app.include_router(messages.router, prefix="/api")
 app.include_router(movements.router, prefix="/api")
 app.include_router(complexes.router, prefix="/api")
 app.include_router(section_templates.router, prefix="/api")

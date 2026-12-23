@@ -19,6 +19,8 @@ import CycleAthletesModal from "../components/CycleAthletesModal";
 import AppendCycleModal, { type AppendResult } from "../components/AppendCycleModal";
 import DayContextMenu, { type DayClipboard } from "../components/DayContextMenu";
 import NotificationsPanel, { useNotifications, type NotificationItem } from "../components/NotificationsPanel";
+import DirectMessagesPanel from "../components/DirectMessagesPanel";
+import { useDirectMessages } from "@/lib/use-direct-messages";
 import AssignCycleModal from "../components/AssignCycleModal";
 import {
   dayNumberToIso,
@@ -61,6 +63,7 @@ const ICON_PATHS = {
   alert: "M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z",
   clipboard: "M9 4h6M9 2h6a1 1 0 0 1 1 1v2H8V3a1 1 0 0 1 1-1ZM8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6M9 16h4",
   bell: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0",
+  chat: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
   moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z",
   arrow: "m6 9 6 6 6-6",
   question: "M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3m.1 4h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z",
@@ -101,7 +104,7 @@ function Ico({
 // Types
 // ─────────────────────────────────────────────
 
-type DashboardView = "home" | "athletes" | "training-cycles" | "notifications";
+type DashboardView = "home" | "athletes" | "training-cycles" | "notifications" | "messages";
 
 type WorkoutSection = {
   id: string;
@@ -1371,6 +1374,7 @@ export default function DashboardPage() {
 
   const isCoach = currentUser?.role === "coach" || currentUser?.role === "admin";
   const notif = useNotifications(!!currentUser);
+  const dms = useDirectMessages(!!currentUser, currentUser?.id ?? null);
   // ─── View switching ───────────────────────────────────────────────
   const [dashboardView, setDashboardView] = useState<DashboardView>("home");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -2175,7 +2179,8 @@ export default function DashboardPage() {
     { id: "home", icon: "home", label: "Home" },
     { id: "training-cycles", icon: "cycles", label: "Training cycles" },
     ...(isCoach ? [{ id: "athletes" as const, icon: "athletes" as const, label: "Athletes" }] : []),
-    { id: "notifications", icon: "bell", label: "Notifications" }
+    { id: "notifications", icon: "bell", label: "Notifications" },
+    { id: "messages", icon: "chat", label: "Direct Messages" }
   ];
   const viewTitle = navItems.find((n) => n.id === dashboardView)?.label ?? "Dashboard";
 
@@ -2284,9 +2289,14 @@ export default function DashboardPage() {
                     )}
                     <Ico name={item.icon} size={19} />
                     <span>{item.label}</span>
-                    {item.id === "notifications" && notif.unread > 0 && (
+                    {(item.id === "notifications" && notif.unread > 0) && (
                       <span className="ms-auto rounded-full bg-[#B4E3BD] px-2 py-0.5 text-[11px] font-bold text-black">
                         {notif.unread > 99 ? "99+" : notif.unread}
+                      </span>
+                    )}
+                    {(item.id === "messages" && dms.unreadCount > 0) && (
+                      <span className="ms-auto rounded-full bg-[#B4E3BD] px-2 py-0.5 text-[11px] font-bold text-black">
+                        {dms.unreadCount > 99 ? "99+" : dms.unreadCount}
                       </span>
                     )}
                   </button>
@@ -3232,6 +3242,10 @@ export default function DashboardPage() {
   function renderNotificationsView() {
     return <NotificationsPanel state={notif} onOpen={openNotification} />;
   }
+  function renderMessagesView() {
+    if (!currentUser) return null;
+    return <DirectMessagesPanel state={dms} currentUserId={currentUser.id} />;
+  }
   // Still checking the session, or we're mid-redirect to /login.
   if (locale !== "en") return null;
   if (!authChecked || !currentUser) {
@@ -3258,7 +3272,7 @@ export default function DashboardPage() {
             className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-gray-800 text-gray-300 transition hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD]"
           >
             <Ico name="menu" size={18} />
-            {notif.unread > 0 && <span className="absolute end-1 top-1 h-2.5 w-2.5 rounded-full bg-[#B4E3BD]" />}
+            {(notif.unread > 0 || dms.unreadCount > 0) && <span className="absolute end-1 top-1 h-2.5 w-2.5 rounded-full bg-[#B4E3BD]" />}
           </button>
           <p className="text-sm font-semibold text-white">{viewTitle}</p>
         </div>
@@ -3267,6 +3281,7 @@ export default function DashboardPage() {
         {dashboardView === "athletes" && renderAthletesView()}
         {dashboardView === "training-cycles" && renderTrainingCyclesView()}
         {dashboardView === "notifications" && renderNotificationsView()}
+        {dashboardView === "messages" && renderMessagesView()}
       </div>
 
       {/* ───── Modals ────────────────────────────────────────────────── */}

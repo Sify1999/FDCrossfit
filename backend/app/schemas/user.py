@@ -64,6 +64,15 @@ class RoleUpdate(BaseModel):
 
 
 
+class UserPublic(BaseModel):
+    """Minimal identity for conversation participants and the new-
+    conversation modal — never leaks email, phone, or created_at."""
+    id: int
+    username: str
+    full_name: str | None
+    role: RoleLiteral
+
+    model_config = {"from_attributes": True}
 # ─── Auth ─────────────────────────────────────────────────────────────
 class TokenResponse(BaseModel):
     access_token: str
