@@ -62,7 +62,6 @@ export default async function LocaleLayout({ children, params }: Props) {
 
   const messages = await getMessages();
   const isRTL = locale === "fa";
-
   return (
     <html
       lang={locale}
@@ -71,14 +70,19 @@ export default async function LocaleLayout({ children, params }: Props) {
       className={`${archivoBlack.variable} ${inter.variable} ${vazirmatn.variable}`}
     >
       <body
-        className={`bg-background text-white antialiased ${
-          isRTL ? "font-body-fa" : "font-body"
-        }`}
+        className={`bg-background text-white antialiased ${isRTL ? "font-body-fa" : "font-body"
+          }`}
       >
         <NextIntlClientProvider messages={messages}>
-          <Navbar />
+          <div className="dashboard-layout">
+            <Navbar />
+          </div>
+
           {children}
-          <Footer />
+
+          <div className="dashboard-layout">
+            <Footer />
+          </div>
         </NextIntlClientProvider>
       </body>
     </html>

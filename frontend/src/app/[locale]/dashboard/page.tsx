@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import Image from "next/image";
+import Link from "next/link";
 import { createPortal } from "react-dom";
 import { useLocale, useTranslations } from "next-intl";
 import { useRouter } from "@/lib/navigation";
@@ -20,6 +22,7 @@ import AppendCycleModal, { type AppendResult } from "../components/AppendCycleMo
 import DayContextMenu, { type DayClipboard } from "../components/DayContextMenu";
 import NotificationsPanel, { useNotifications, type NotificationItem } from "../components/NotificationsPanel";
 import DirectMessagesPanel from "../components/DirectMessagesPanel";
+import type { LogReply } from "../components/LogReply";
 import { useDirectMessages } from "@/lib/use-direct-messages";
 import AssignCycleModal from "../components/AssignCycleModal";
 import {
@@ -27,6 +30,7 @@ import {
   daysBetweenIso,
   formatJalali,
   formatJalaliFull,
+  formatWeekday,
   isoToJalali,
   jalaliMonthName,
   todayLocalIso,
@@ -652,7 +656,8 @@ function DaySlider({
           const iso = startDate ? dayNumberToIso(startDate, day) : "";
           const j = iso ? isoToJalali(iso) : null;
           const monthLabel = j ? jalaliMonthName(j.jm) : "";
-          const fullDate = j ? `${j.jd} ${jalaliMonthName(j.jm)} ${j.jy}` : `Day ${day}`;
+          const weekday = formatWeekday(iso);
+          const fullDate = j ? `Day ${day}, ${j.jd} ${jalaliMonthName(j.jm)} ${j.jy}, ${weekday}` : `Day ${day}`;
           return (
             <button
               onPointerDown={(e) => startPress(e, day)}
@@ -695,6 +700,11 @@ function DaySlider({
               <span className="mt-1 text-xl font-bold leading-none tabular-nums">
                 {j ? j.jd : day}
               </span>
+              {weekday && (
+                <span className="mt-1 text-[10px] font-semibold leading-none opacity-70">
+                  {weekday.slice(0, 3)}
+                </span>
+              )}
               {isRestDay ? (
                 <Ico
                   name="moon"
@@ -1578,6 +1588,7 @@ export default function DashboardPage() {
   const [editingSection, setEditingSection] = useState<StructuredSection | null>(null);
   const [logModalOpen, setLogModalOpen] = useState(false);
   const [cycleAthletesModalOpen, setCycleAthletesModalOpen] = useState(false);
+  const [logTarget, setLogTarget] = useState<{ athleteId: number; workoutId: number } | null>(null);
   const [confirmRemoveSection, setConfirmRemoveSection] = useState<string | null>(null);
   const [confirmDeleteWorkout, setConfirmDeleteWorkout] = useState(false);
   const [appendOpen, setAppendOpen] = useState(false);
@@ -2218,6 +2229,10 @@ export default function DashboardPage() {
     }
     if (!n.is_read) notif.markRead(n.id);
     setFocusComment(null);
+    if (n.type === "log" && n.workout_id) {
+      await openLogReply({ workout_id: n.workout_id }, { athleteId: n.actor_id });
+      return;
+    }
     if (!n.cycle_id) return;
     let list = cycles;
     if (!list.some((c) => c.id === n.cycle_id)) {
@@ -2244,6 +2259,42 @@ export default function DashboardPage() {
       return;
     }
     jumpToDay(cycle, day, n.type === "log");
+  }
+
+  async function openLogReply(reply: Pick<LogReply, "workout_id">, log?: { athleteId: number | null }) {
+    if (isEditing) {
+      notify("error", "Save or cancel the workout you're editing first.");
+      return;
+    }
+    let target: { cycle_id: number; day_number: number };
+    let list: TrainingCycle[];
+    try {
+      target = await api.get<{ cycle_id: number; day_number: number }>(`/log-replies/workout/${reply.workout_id}`);
+      list = await fetchCycles(!!isCoach);
+    } catch (err) {
+      notify(
+        "error",
+        err instanceof ApiError && err.status === 404
+          ? "That workout was deleted, or you no longer have access to it."
+          : getErrorMessage(err, "Could not open that workout.")
+      );
+      return;
+    }
+    setCycles(list);
+    const cycle = list.find((c) => c.id === target.cycle_id);
+    if (!cycle) {
+      notify("error", "You no longer have access to that cycle.");
+      return;
+    }
+    setLogTarget(log?.athleteId ? { athleteId: log.athleteId, workoutId: reply.workout_id } : null);
+    goTo("training-cycles");
+    if (cycle.id !== selectedCycleId) {
+      jumpRef.current = { cycleId: cycle.id, day: target.day_number, athletes: !!log };
+      handleSelectCycle(cycle);
+      return;
+    }
+    setCycleDayCount(cycle.day_count);
+    jumpToDay(cycle, target.day_number, !!log);
   }
 
   function renderSidebar() {
@@ -2663,6 +2714,9 @@ export default function DashboardPage() {
       : "";
     const selectedDateLabel = selectedDayIso ? formatJalali(selectedDayIso) : "";
     const selectedDateFull = selectedDayIso ? formatJalaliFull(selectedDayIso) : "";
+    const dayHeading = [`Day ${selectedDayNumber}`, selectedDateLabel, formatWeekday(selectedDayIso)]
+      .filter(Boolean)
+      .join(", ");
     const isSelectedToday = todayDayNumber === selectedDayNumber;
     const isRest = !!selectedCycleWorkout?.is_rest_day;
 
@@ -2678,10 +2732,10 @@ export default function DashboardPage() {
           >
             <Ico name="left" size={16} />
           </button>
-          <div className="px-1">
+          <div className="min-w-0 px-1">
             <div className="flex items-center gap-2">
               <h2 className="text-lg font-bold leading-tight text-white">
-                {selectedDateLabel || `Day ${selectedDayNumber}`}
+                {dayHeading}
               </h2>
               {isSelectedToday && (
                 <span className="rounded-full bg-[#B4E3BD] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-black">
@@ -2690,8 +2744,7 @@ export default function DashboardPage() {
               )}
             </div>
             <p className="text-xs text-gray-500">
-              Day {selectedDayNumber}
-              {selectedDateFull ? ` · ${selectedDateFull}` : ""} · {selectedCycle.name}
+              {selectedDateFull ? `${selectedDateFull} · ` : ""}{selectedCycle.name}
             </p>
           </div>
           <button
@@ -2790,7 +2843,7 @@ export default function DashboardPage() {
               <Ico name="clipboard" size={22} />
             </span>
             <p className="text-sm font-semibold text-gray-200">
-              {selectedDateLabel ? `${selectedDateLabel} has no workout yet` : `Day ${selectedDayNumber} has no workout yet`}
+              {dayHeading} has no workout yet
             </p>
             <p className="mt-1 max-w-xs text-sm text-gray-500">
               {isCoach
@@ -3244,7 +3297,7 @@ export default function DashboardPage() {
   }
   function renderMessagesView() {
     if (!currentUser) return null;
-    return <DirectMessagesPanel state={dms} currentUserId={currentUser.id} />;
+    return <DirectMessagesPanel state={dms} currentUserId={currentUser.id} onOpenLogReply={openLogReply} />;
   }
   // Still checking the session, or we're mid-redirect to /login.
   if (locale !== "en") return null;
@@ -3259,7 +3312,24 @@ export default function DashboardPage() {
   }
 
   return (
-    <main className="flex min-h-[calc(100vh-5rem)] bg-gray-950 text-white">
+    <main
+      data-dashboard-page
+      className="relative flex min-h-screen bg-gray-950 pt-20 text-white lg:pt-0"
+    >
+      {/* Mobile dashboard logo */}
+      <Link
+        href="/"
+        className="fixed left-1/2 top-2 z-[70] -translate-x-1/2 lg:hidden"
+      >
+        <Image
+          src="/images/fdLogo.png"
+          alt="FD Logo"
+          width={72}
+          height={72}
+          priority
+        />
+      </Link>
+
       {renderSidebar()}
 
       <div className="min-w-0 flex-1">
@@ -3315,10 +3385,13 @@ export default function DashboardPage() {
       {isCoach && selectedCycle && (
         <CycleAthletesModal
           open={cycleAthletesModalOpen}
-          onClose={() => setCycleAthletesModalOpen(false)}
+          onClose={() => { setCycleAthletesModalOpen(false); setLogTarget(null); }}
           cycleId={selectedCycle.id}
           cycleName={selectedCycle.name}
           preferredDay={selectedDayNumber}
+          currentUserId={currentUser?.id}
+          initialAthleteId={logTarget?.athleteId}
+          initialWorkoutId={logTarget?.workoutId}
         />
       )}
       {isCoach && selectedCycle && (
@@ -3405,7 +3478,9 @@ export default function DashboardPage() {
           key={`${dayMenu.day}-${dayMenu.x}-${dayMenu.y}`}
           day={dayMenu.day}
           dateLabel={
-            selectedCycle.start_date ? formatJalali(dayNumberToIso(selectedCycle.start_date, dayMenu.day)) : null
+            selectedCycle.start_date
+              ? `${formatJalali(dayNumberToIso(selectedCycle.start_date, dayMenu.day))}, ${formatWeekday(dayNumberToIso(selectedCycle.start_date, dayMenu.day))}`
+              : null
           }
           isToday={todayDayNumber === dayMenu.day}
           anchor={{ x: dayMenu.x, y: dayMenu.y }}

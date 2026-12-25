@@ -196,6 +196,14 @@ export function jalaliMonthName(jm: number): string {
   return JALALI_MONTHS[jm - 1] ?? "";
 }
 
+const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** "Monday" for an ISO date, or "" if invalid. Uses UTC so no timezone can shift the day. */
+export function formatWeekday(iso: string): string {
+  const p = parseIsoDate(iso);
+  return p ? WEEKDAY_NAMES[new Date(Date.UTC(p.gy, p.gm - 1, p.gd)).getUTCDay()] : "";
+}
+
 /** "1 Dey" */
 export function formatJalali(iso: string): string {
   const j = isoToJalali(iso);

@@ -25,12 +25,21 @@ class MarkReadRequest(BaseModel):
     last_message_id: int = Field(ge=0)
 
 
+class LogReplyContext(BaseModel):
+    workout_id: int
+    cycle_id: int
+    cycle_name: str
+    day_number: int
+    coach_name: str
+
+
 class MessageRead(BaseModel):
     id: int
     conversation_id: int
     sender_id: int
     content: str
     created_at: datetime
+    log_reply: LogReplyContext | None = None
 
     model_config = {"from_attributes": True}
 

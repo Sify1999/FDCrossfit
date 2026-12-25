@@ -13,6 +13,7 @@ export type NotificationItem = {
   day_number: number | null;
   workout_id: number | null;
   comment_id: number | null;
+  actor_id: number | null;
   is_read: boolean;
   created_at: string;
 };

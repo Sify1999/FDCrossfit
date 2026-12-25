@@ -1,393 +1,419 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { DmConversation, DmMessage } from "@/lib/use-direct-messages";
-import { getErrorMessage } from "@/lib/api-client";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { DmConversation, DmMessage, useDirectMessages } from "@/lib/use-direct-messages";
+import { api } from "@/lib/api-client";
 import NewConversationModal from "./NewConversationModal";
-import type { useDirectMessages } from "@/lib/use-direct-messages";
+import { LogReplyCard, type LogReply } from "./LogReply";
+import { useBodyScrollLock } from "./useScrollLock";
 
 type DmState = ReturnType<typeof useDirectMessages>;
-
-// ─── Helper components ───────────────────────────────────────────────
 
 const PATHS = {
   chat: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
   plus: "M12 5v14M5 12h14",
-  arrow: "M15 18l-6-6 6-6",
-  check: "M20 6 9 17l-5-5",
+  back: "M15 18l-6-6 6-6",
+  check: "M18 6 7 17l-5-5M22 10l-7.5 7.5L13 16",
   send: "M22 2 11 13M22 2l-7 20-4-9-9-4z",
-  bell: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0",
+  search: "M21 21l-4.3-4.3M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z",
 };
 
-function Ico({ name, size = 18, stroke = 1.9 }: { name: keyof typeof PATHS; size?: number; stroke?: number }) {
+function Ico({ name, size = 18 }: { name: keyof typeof PATHS; size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={PATHS[name]} />
     </svg>
   );
 }
 
-function timeAgo(iso: string | null): string {
-  if (!iso) return "";
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "";
-  const min = Math.floor((Date.now() - then) / 60_000);
-  if (min < 1) return "Just now";
-  if (min < 60) return `${min}m ago`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h ago`;
-  const day = Math.floor(hr / 24);
-  if (day < 7) return `${day}d ago`;
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+const nameOf = (c: DmConversation) => c.other_user.full_name || c.other_user.username;
+const clock = (iso: string) =>
+  new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (d.toDateString() === new Date().toDateString()) return "Today";
+  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
-function initials(name: string | null | undefined, username: string | null | undefined): string {
-  const src = (name?.trim() || username || "").trim();
-  return src.slice(0, 2).toUpperCase();
+const listTime = (iso: string) =>
+  dayLabel(iso) === "Today"
+    ? clock(iso)
+    : new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+function Avatar({ name, unread }: { name: string; unread?: boolean }) {
+  return (
+    <span className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#B4E3BD]/15 text-sm font-bold text-[#B4E3BD]">
+      {name.trim().slice(0, 2).toUpperCase()}
+      {unread && <span className="absolute -end-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-gray-950 bg-[#B4E3BD]" />}
+    </span>
+  );
 }
 
+const Spinner = () => (
+  <span className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-[#B4E3BD] border-t-transparent" />
+);
 
-// ─── Main panel ──────────────────────────────────────────────────────
+/** Phone layout: the open chat covers the screen and follows the keyboard. */
+function useMobileChat(open: boolean) {
+  const [mobile, setMobile] = useState(false);
+  const [bottom, setBottom] = useState(0);
+
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 1023px)");
+    const update = () => setMobile(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+
+  const active = open && mobile;
+  useBodyScrollLock(active);
+
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!active || !vv) return;
+    const update = () => setBottom(Math.max(0, window.innerHeight - vv.height - vv.offsetTop));
+    update();
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => {
+      vv.removeEventListener("resize", update);
+      vv.removeEventListener("scroll", update);
+      setBottom(0);
+    };
+  }, [active]);
+
+  return active ? { bottom } : undefined;
+}
 
 export default function DirectMessagesPanel({
   state,
   currentUserId,
+  onOpenLogReply,
 }: {
   state: DmState;
   currentUserId: number;
+  onOpenLogReply: (reply: LogReply) => void;
 }) {
   const {
     conversations, unreadCount, loaded, error, refresh,
     activeConversationId, setActiveConversation,
     messages, messagesLoading, messagesError, hasMore, loadOlder,
-    sendMessage, sendState,
-    startConversation, lookupUser,
-    wsStatus,
+    sendMessage, startConversation, lookupUser, wsStatus,
   } = state;
 
-  const [newModalOpen, setNewModalOpen] = useState(false);
-  // Mobile: show list or chat
-  const [mobileView, setMobileView] = useState<"list" | "chat">("list");
+  const [newOpen, setNewOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const drafts = useRef(new Map<number, string>());
 
-  const handleSelectConversation = useCallback((id: number) => {
-    setActiveConversation(id);
-    setMobileView("chat");
-  }, [setActiveConversation]);
+  const active = conversations.find((c) => c.id === activeConversationId) ?? null;
+  const mobileStyle = useMobileChat(active !== null);
 
-  const handleBack = useCallback(() => {
-    setMobileView("list");
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    // A closed chat must not silently mark new messages as read.
+    return () => setActiveConversation(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleNewConversation = useCallback(async (userId: number) => {
-    await startConversation(userId);
-    setMobileView("chat");
-  }, [startConversation]);
-
-  const activeConv = conversations.find((c) => c.id === activeConversationId) ?? null;
+  const q = query.trim().toLowerCase();
+  const shown = conversations.filter(
+    (c) => !q || nameOf(c).toLowerCase().includes(q) || c.other_user.username.toLowerCase().includes(q)
+  );
 
   return (
-    <div className="px-5 py-8 sm:px-8 sm:py-10">
-      <div className="mx-auto max-w-5xl">
-        <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-black tracking-tight sm:text-3xl">Direct Messages</h1>
-            <p className="mt-1 text-sm text-gray-400">
-              {unreadCount > 0 ? `${unreadCount} unread conversation${unreadCount !== 1 ? "s" : ""}` : "No unread conversations"}
-              {wsStatus === "online" && (
-                <span className="ms-2 text-[#B4E3BD]"> &middot; Live</span>
-              )}
-              {wsStatus === "connecting" && <span className="ms-2 text-yellow-400"> &middot; Connecting…</span>}
-              {wsStatus === "offline" && loaded && <span className="ms-2 text-gray-500"> &middot; Offline</span>}
+    <div className="flex h-[calc(100dvh-5rem-3.9rem)] min-h-[26rem] flex-col px-3 py-3 sm:px-6 sm:py-5 lg:h-[calc(100dvh-5rem)]">
+      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col">
+        <header className="mb-3 flex items-center justify-between gap-3 sm:mb-4">
+          <div className="min-w-0">
+            <h1 className="truncate text-2xl font-black tracking-tight sm:text-3xl">Messages</h1>
+            <p className="mt-0.5 flex items-center gap-2 text-xs text-gray-500">
+              <span className={`h-2 w-2 rounded-full ${wsStatus === "online" ? "bg-[#B4E3BD]" : "bg-gray-600"}`} />
+              {wsStatus === "online" ? "Live" : wsStatus === "connecting" ? "Connecting…" : "Offline"}
+              {unreadCount > 0 && <span className="text-[#B4E3BD]">· {unreadCount} unread</span>}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setNewModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-gray-800 px-3.5 py-2 text-xs font-semibold text-gray-300 transition hover:border-[#B4E3BD]/50 hover:text-[#B4E3BD]"
-          >
-            <Ico name="plus" size={14} />
-            New conversation
+          <button type="button" onClick={() => setNewOpen(true)}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#B4E3BD] px-4 py-2.5 text-sm font-semibold text-black transition hover:bg-white">
+            <Ico name="plus" size={15} /> New
           </button>
         </header>
 
-
         {error && (
-          <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-red-900/50 bg-red-950/20 px-4 py-3 text-sm text-red-400">
+          <div role="alert" className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-red-900/50 bg-red-950/20 px-4 py-3 text-sm text-red-400">
             <span>{error}</span>
             <button type="button" onClick={refresh} className="shrink-0 font-semibold underline underline-offset-4">Try again</button>
           </div>
         )}
 
-        {!loaded && (
-          <div className="flex items-center justify-center gap-2 rounded-2xl border border-gray-800 bg-gray-900/40 px-6 py-12 text-sm text-gray-500">
-            <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#B4E3BD] border-t-transparent" />
-            Loading conversations…
-          </div>
-        )}
-
-        {loaded && conversations.length === 0 && !error && (
-          <div className="flex flex-col items-center rounded-3xl border border-dashed border-gray-800 bg-gray-900/30 px-6 py-14 text-center">
-            <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[#B4E3BD]/10 text-[#B4E3BD]">
-              <Ico name="chat" size={22} />
-            </span>
-            <p className="text-sm font-semibold text-gray-200">No conversations yet</p>
-            <p className="mt-1 max-w-xs text-sm text-gray-500">
-              Click the &ldquo;New conversation&rdquo; button above to start messaging a member or coach.
-            </p>
-          </div>
-        )}
-
-        {loaded && conversations.length > 0 && (
-          <div className="lg:grid lg:grid-cols-[340px_1fr] lg:gap-0 lg:rounded-3xl lg:border lg:border-gray-800 lg:overflow-hidden">
-            {/* Conversation list — hidden on mobile when chat is active */}
-            <div className={`${mobileView === "chat" ? "hidden" : "block"} lg:block border-r border-gray-800`}>
-              <ul className="divide-y divide-gray-800 max-h-[calc(100vh-20rem)] overflow-y-auto">
-                {conversations.map((conv) => (
-                  <ConversationRow
-                    key={conv.id}
-                    conv={conv}
-                    active={conv.id === activeConversationId}
-                    currentUserId={currentUserId}
-                    onSelect={() => handleSelectConversation(conv.id)}
-                  />
-                ))}
-              </ul>
+        <div className="flex min-h-0 flex-1 overflow-hidden rounded-3xl border border-gray-800 bg-gray-900/40">
+          <aside className="flex min-h-0 w-full flex-col lg:w-80 lg:shrink-0 lg:border-e lg:border-gray-800">
+            <div className="relative border-b border-gray-800 p-3">
+              <span className="pointer-events-none absolute start-6 top-1/2 -translate-y-1/2 text-gray-600">
+                <Ico name="search" size={15} />
+              </span>
+              <input value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search conversations"
+                placeholder="Search conversations"
+                className="w-full rounded-full border border-gray-800 bg-gray-950 py-2 pe-4 ps-10 text-sm text-white outline-none placeholder:text-gray-600 focus:border-[#B4E3BD]" />
             </div>
 
-            {/* Chat window — hidden on mobile when list is showing */}
-            <div className={`${mobileView === "list" ? "hidden" : "block"} lg:block flex flex-col h-[calc(100vh-20rem)]`}>
-              {activeConv ? (
-                <ChatWindow
-                  conv={activeConv}
-                  messages={messages}
-                  loading={messagesLoading}
-                  error={messagesError}
-                  hasMore={hasMore}
-                  onLoadOlder={loadOlder}
-                  onSend={sendMessage}
-                  sendState={sendState}
-                  currentUserId={currentUserId}
-                  onBack={handleBack}
-                />
-              ) : (
-                <div className="flex flex-1 items-center justify-center text-sm text-gray-500 p-6 text-center">
-                  <div>
-                    <p className="text-gray-400 font-semibold">Select a conversation</p>
-                    <p className="mt-1 text-gray-600">Choose a conversation from the left or start a new one.</p>
-                  </div>
-                </div>
+            <ul className="coach-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+              {!loaded && !error && <li className="py-10 text-center"><Spinner /></li>}
+              {loaded && shown.length === 0 && (
+                <li className="px-4 py-10 text-center text-sm text-gray-500">
+                  {q ? "No matches." : "No conversations yet. Tap New to start one."}
+                </li>
               )}
-            </div>
-          </div>
-        )}
+              {shown.map((c) => (
+                <li key={c.id}>
+                  <button type="button" onClick={() => setActiveConversation(c.id)}
+                    aria-current={c.id === activeConversationId}
+                    className={`flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-start transition ${
+                      c.id === activeConversationId ? "bg-[#B4E3BD]/10" : "hover:bg-white/5"
+                    }`}>
+                    <Avatar name={nameOf(c)} unread={c.unread} />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-baseline justify-between gap-2">
+                        <span className={`truncate text-sm text-white ${c.unread ? "font-bold" : "font-semibold"}`}>{nameOf(c)}</span>
+                        {c.last_message_at && <span className="shrink-0 text-[11px] text-gray-600">{listTime(c.last_message_at)}</span>}
+                      </span>
+                      <span dir="auto" className={`block truncate text-xs ${c.unread ? "text-gray-200" : "text-gray-500"}`}>
+                        {c.last_message?.log_reply ? "↩ Log reply · " : ""}
+                        {c.last_message?.content ?? "No messages yet"}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </aside>
 
-        <NewConversationModal
-          open={newModalOpen}
-          lookupUser={lookupUser}
-          onOpen={handleNewConversation}
-          onClose={() => setNewModalOpen(false)}
-        />
+          <section
+            style={mobileStyle}
+            className={
+              active
+                ? "fixed inset-x-0 bottom-0 top-20 z-40 flex min-h-0 flex-col bg-gray-950 lg:static lg:z-auto lg:flex-1 lg:bg-transparent"
+                : "hidden lg:flex lg:flex-1 lg:flex-col"
+            }
+          >
+            {active ? (
+              <ChatWindow
+                key={active.id}
+                conv={active}
+                messages={messages.filter((m) => m.conversation_id === active.id)}
+                loading={messagesLoading}
+                error={messagesError}
+                hasMore={hasMore}
+                onLoadOlder={loadOlder}
+                onSend={sendMessage}
+                drafts={drafts.current}
+                currentUserId={currentUserId}
+                onBack={() => setActiveConversation(null)}
+                onOpenLogReply={onOpenLogReply}
+                onSeen={refresh}
+              />
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-gray-500">
+                <span className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[#B4E3BD]/10 text-[#B4E3BD]">
+                  <Ico name="chat" size={24} />
+                </span>
+                <p className="text-sm font-semibold text-gray-300">Select a conversation</p>
+                <p className="mt-1 text-xs">Or start a new one.</p>
+              </div>
+            )}
+          </section>
+        </div>
       </div>
+
+      <NewConversationModal
+        open={newOpen}
+        lookupUser={lookupUser}
+        onOpen={(id) => { startConversation(id).catch(() => refresh()); }}
+        onClose={() => setNewOpen(false)}
+      />
     </div>
   );
 }
 
-
-// ─── Conversation row ────────────────────────────────────────────────
-
-function ConversationRow({
-  conv, active, currentUserId, onSelect,
-}: {
-  conv: DmConversation; active: boolean; currentUserId: number; onSelect: () => void;
-}) {
-  const peer = conv.other_user;
-  return (
-    <button
-      type="button"
-      onClick={onSelect}
-      className={`flex w-full items-start gap-3 px-4 py-3.5 text-start transition ${
-        active ? "bg-[#B4E3BD]/10 border-s-2 border-[#B4E3BD]" : "hover:bg-gray-900/60 border-s-2 border-transparent"
-      }`}
-    >
-      <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
-        active ? "bg-[#B4E3BD]/20 text-[#B4E3BD]" : "bg-gray-800 text-gray-500"
-      }`}>
-        {initials(peer.full_name, peer.username)}
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className={`truncate text-sm ${conv.unread ? "font-bold text-white" : "font-semibold text-gray-300"}`}>
-            {peer.full_name || peer.username}
-          </span>
-          {conv.last_message_at && (
-            <span className="shrink-0 text-[11px] text-gray-600">{timeAgo(conv.last_message_at)}</span>
-          )}
-        </div>
-        <div className="mt-0.5 flex items-center gap-2">
-          {conv.last_message ? (
-            <span className={`line-clamp-1 text-xs [overflow-wrap:anywhere] ${conv.unread ? "font-semibold text-gray-300" : "text-gray-500"}`}>
-              {conv.last_message.content}
-            </span>
-          ) : (
-            <span className="text-xs text-gray-600 italic">No messages yet</span>
-          )}
-          {conv.unread && <span className="shrink-0 h-2 w-2 rounded-full bg-[#B4E3BD]" />}
-        </div>
-      </div>
-    </button>
-  );
-}
-
-
-// ─── Chat window ─────────────────────────────────────────────────────
-
 function ChatWindow({
-  conv, messages, loading, error, hasMore, onLoadOlder, onSend, sendState, currentUserId, onBack,
+  conv, messages, loading, error, hasMore, onLoadOlder, onSend, drafts, currentUserId, onBack,
+  onOpenLogReply, onSeen,
 }: {
-  conv: DmConversation; messages: DmMessage[]; loading: boolean; error: string | null;
-  hasMore: boolean; onLoadOlder: () => void; onSend: (content: string) => Promise<void>;
-  sendState: string; currentUserId: number; onBack: () => void;
+  conv: DmConversation;
+  messages: DmMessage[];
+  loading: boolean;
+  error: string | null;
+  hasMore: boolean;
+  onLoadOlder: () => void;
+  onSend: (content: string) => Promise<boolean>;
+  drafts: Map<number, string>;
+  currentUserId: number;
+  onBack: () => void;
+  onOpenLogReply: (reply: LogReply) => void;
+  onSeen: () => void;
 }) {
-  const [draft, setDraft] = useState("");
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const autoScroll = useRef(true);
+  const [draft, setDraft] = useState(() => drafts.get(conv.id) ?? "");
+  const [sending, setSending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const previous = useRef({ first: 0, last: 0, height: 0 });
 
-  useEffect(() => {
-    if (autoScroll.current) bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
-
-  const handleScroll = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    autoScroll.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-    if (el.scrollTop < 60 && hasMore && !loading) onLoadOlder();
-  }, [hasMore, loading, onLoadOlder]);
-
-  useEffect(() => {
-    if (!loading) {
-      const el = scrollRef.current;
-      if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 150) bottomRef.current?.scrollIntoView({ behavior: "auto" });
+  // Scrolls only the message list, never the page.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || messages.length === 0) return;
+    const first = messages[0].id;
+    const last = messages[messages.length - 1];
+    const prev = previous.current;
+    if (prev.first && first < prev.first) el.scrollTop += el.scrollHeight - prev.height;
+    else if (last.id !== prev.last && (atBottom.current || last.sender_id === currentUserId)) {
+      el.scrollTop = el.scrollHeight;
     }
-  }, [loading]);
+    previous.current = { first, last: last.id, height: el.scrollHeight };
+  }, [messages, currentUserId]);
 
-  const handleSend = useCallback(async () => {
-    const trimmed = draft.trim();
-    if (!trimmed || sendState === "sending") return;
-    setDraft("");
-    await onSend(trimmed);
-  }, [draft, sendState, onSend]);
+  // Stay at the bottom when the keyboard or window changes the height.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (atBottom.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
-  const handleKey = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); }
-  }, [handleSend]);
+  // Messages that arrived while the tab was hidden become read on return.
+  const lastIncoming = [...messages].reverse().find((m) => m.sender_id !== currentUserId)?.id;
+  useEffect(() => {
+    const markSeen = () => {
+      if (document.hidden || !lastIncoming) return;
+      api.put(`/messages/conversations/${conv.id}/read`, { last_message_id: lastIncoming })
+        .then(onSeen).catch(() => {});
+    };
+    document.addEventListener("visibilitychange", markSeen);
+    return () => document.removeEventListener("visibilitychange", markSeen);
+  }, [conv.id, lastIncoming, onSeen]);
 
-  const peer = conv.other_user;
-  const otherReadPointer = conv.other_last_read_message_id;
+  function change(value: string) {
+    setDraft(value);
+    setFailed(false);
+    drafts.set(conv.id, value);
+  }
 
+  async function send() {
+    const text = draft.trim();
+    if (!text || sending) return;
+    setSending(true);
+    setFailed(false);
+    if (await onSend(text)) change("");
+    else setFailed(true);
+    setSending(false);
+  }
+
+  const lastId = messages[messages.length - 1]?.id;
 
   return (
-    <div className="flex flex-col h-full">
-      {/* Chat header */}
-      <div className="flex items-center gap-3 border-b border-gray-800 px-4 py-3">
-        <button type="button" onClick={onBack} className="lg:hidden flex items-center text-gray-400 hover:text-white">
-          <Ico name="arrow" size={20} />
+    <>
+      <div className="flex shrink-0 items-center gap-3 border-b border-gray-800 px-3 py-3 sm:px-4">
+        <button type="button" onClick={onBack} aria-label="Back to conversations"
+          className="flex h-10 w-10 items-center justify-center rounded-full text-gray-400 hover:bg-white/5 hover:text-white lg:hidden">
+          <Ico name="back" size={20} />
         </button>
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#B4E3BD]/15 text-sm font-bold text-[#B4E3BD]">
-          {initials(peer.full_name, peer.username)}
-        </span>
+        <Avatar name={nameOf(conv)} />
         <div className="min-w-0">
-          <p className="truncate text-sm font-semibold text-white">{peer.full_name || peer.username}</p>
-          <p className="text-xs text-gray-500 capitalize">@{peer.username} &middot; {peer.role}</p>
+          <p className="truncate text-sm font-bold text-white">{nameOf(conv)}</p>
+          <p className="truncate text-xs text-gray-500">
+            @{conv.other_user.username} · <span className="capitalize">{conv.other_user.role}</span>
+          </p>
         </div>
       </div>
 
-      {/* Messages area */}
-      <div ref={scrollRef} onScroll={handleScroll} className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
-        {loading && messages.length === 0 && (
-          <div className="flex items-center justify-center py-8">
-            <span className="h-5 w-5 animate-spin rounded-full border-2 border-[#B4E3BD] border-t-transparent" />
-          </div>
+      <div
+        ref={scroller}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+          if (el.scrollTop < 60 && hasMore && !loading) onLoadOlder();
+        }}
+        className="coach-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-5"
+      >
+        {loading && <div className="py-4 text-center"><Spinner /></div>}
+        {error && <p className="mb-3 rounded-2xl border border-red-900/50 bg-red-950/20 px-4 py-3 text-sm text-red-400">{error}</p>}
+        {!loading && !error && messages.length === 0 && (
+          <p className="py-12 text-center text-sm text-gray-500">No messages yet. Say hello 👋</p>
         )}
-
-        {error && (
-          <div className="rounded-2xl border border-red-900/50 bg-red-950/20 px-4 py-3 text-sm text-red-400">{error}</div>
-        )}
-
-        {!loading && messages.length === 0 && !error && (
-          <div className="flex flex-col items-center py-12 text-sm text-gray-500">
-            <Ico name="chat" size={32} />
-            <p className="mt-2 text-gray-400 font-semibold">No messages yet</p>
-            <p className="text-gray-600">Send a message to start the conversation.</p>
-          </div>
-        )}
-
-        {hasMore && (
-          <button type="button" onClick={onLoadOlder} disabled={loading}
-            className="w-full py-2 text-xs font-semibold text-gray-500 hover:text-gray-300 transition">
-            {loading ? "Loading…" : "Load older messages"}
+        {hasMore && !loading && (
+          <button type="button" onClick={onLoadOlder} className="w-full py-2 text-xs font-semibold text-gray-500 hover:text-white">
+            Load older messages
           </button>
         )}
 
-        {messages.map((msg) => {
-          const isMine = msg.sender_id === currentUserId;
-          const isLast = messages[messages.length - 1]?.id === msg.id;
+        {messages.map((m, i) => {
+          const mine = m.sender_id === currentUserId;
+          const before = messages[i - 1];
+          const newDay = !before || dayLabel(before.created_at) !== dayLabel(m.created_at);
+          const grouped = !newDay && before?.sender_id === m.sender_id;
+          const seen = mine && m.id === lastId && (conv.other_last_read_message_id ?? 0) >= m.id;
           return (
-            <div key={msg.id} className={`flex ${isMine ? "justify-end" : "justify-start"}`}>
-              <div className={`max-w-[75%] rounded-2xl px-4 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere] ${
-                isMine ? "bg-[#B4E3BD] text-black rounded-br-md" : "bg-gray-800 text-gray-100 rounded-bl-md"
-              }`}>
-                <p className="text-sm leading-relaxed">{msg.content}</p>
-                <div className={`mt-1 flex items-center justify-end gap-1 ${
-                  isMine ? "text-[10px] text-black/50" : "text-[10px] text-gray-500"
+            <div key={m.id}>
+              {newDay && (
+                <div className="my-4 text-center">
+                  <span className="rounded-full border border-gray-800 bg-gray-900 px-3 py-1 text-[11px] font-semibold text-gray-500">
+                    {dayLabel(m.created_at)}
+                  </span>
+                </div>
+              )}
+              <div className={`flex ${mine ? "justify-end" : "justify-start"} ${grouped ? "mt-1" : "mt-3"}`}>
+                <div className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2 [overflow-wrap:anywhere] sm:max-w-[70%] ${
+                  mine ? "rounded-ee-md bg-[#B4E3BD] text-black" : "rounded-es-md bg-gray-800 text-gray-100"
                 }`}>
-                  <span>{timeAgo(msg.created_at)}</span>
-                  {isMine && isLast && otherReadPointer && msg.id <= otherReadPointer && (
-                    <span className="flex items-center gap-0.5">
-                      <Ico name="check" size={12} stroke={2.5} />
-                    </span>
-                  )}
+                  {m.log_reply && <LogReplyCard reply={m.log_reply} mine={mine} onOpen={onOpenLogReply} />}
+                  <p dir="auto" className="text-sm leading-relaxed">{m.content}</p>
+                  <p className={`mt-0.5 flex items-center justify-end gap-1 text-[10px] ${mine ? "text-black/50" : "text-gray-500"}`}>
+                    {clock(m.created_at)}
+                    {seen && <><Ico name="check" size={12} /> Seen</>}
+                  </p>
                 </div>
               </div>
             </div>
           );
         })}
-        <div ref={bottomRef} />
       </div>
 
-      {/* Composer */}
-      <div className="border-t border-gray-800 px-4 py-3">
+      <div className="shrink-0 border-t border-gray-800 px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4">
+        {failed && <p role="alert" className="mb-2 text-xs text-red-400">Not sent. Wait a moment and try again.</p>}
         <div className="flex items-end gap-2">
           <textarea
-            ref={textareaRef}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={handleKey}
-            placeholder="Type a message…"
-            rows={1}
+            onChange={(e) => change(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                send();
+              }
+            }}
+            readOnly={sending}
+            dir="auto"
+            rows={Math.min(5, draft.split("\n").length)}
             maxLength={2000}
-            className="min-h-[40px] max-h-[120px] flex-1 resize-none rounded-xl border border-gray-800 bg-gray-950 px-3 py-2.5 text-sm text-white placeholder:text-gray-600 outline-none transition focus:border-[#B4E3BD]"
+            aria-label="Message"
+            placeholder="Type a message…"
+            className="min-h-11 min-w-0 flex-1 resize-none rounded-3xl border border-gray-800 bg-gray-950 px-4 py-3 text-sm text-white outline-none placeholder:text-gray-600 focus:border-[#B4E3BD]"
           />
-          <button
-            type="button"
-            onClick={handleSend}
-            disabled={!draft.trim() || sendState === "sending"}
-            className="shrink-0 flex h-10 w-10 items-center justify-center rounded-xl bg-[#B4E3BD] text-black transition hover:bg-[#a0d3b0] disabled:cursor-not-allowed disabled:opacity-40"
-            aria-label="Send message"
-          >
-            {sendState === "sending" ? (
-              <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-black border-t-transparent" />
-            ) : (
-              <Ico name="send" size={18} stroke={2.5} />
-            )}
+          <button type="button" onClick={send} disabled={!draft.trim() || sending} aria-label="Send message"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#B4E3BD] text-black transition hover:bg-white disabled:opacity-40">
+            <Ico name="send" />
           </button>
         </div>
-        {draft.length > 1900 && (
-          <p className="mt-1 text-right text-[11px] text-red-400">{2000 - draft.length} characters remaining</p>
-        )}
+        {draft.length > 1900 && <p className="mt-1 text-end text-[11px] text-red-400">{2000 - draft.length} left</p>}
       </div>
-    </div>
+    </>
   );
 }

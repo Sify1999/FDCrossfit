@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, getErrorMessage } from "@/lib/api-client";
 import { useBodyScrollLock } from "./useScrollLock";
+import { LogReplyBox, type ReplyDrafts } from "./LogReply";
 
 // ─────────────────────────────────────────────
 // Types
@@ -65,6 +66,10 @@ type Props = {
   cycleName: string;
   /** The day selected on the dashboard — opened first if the athlete logged it. */
   preferredDay?: number;
+  currentUserId?: number;
+  /** Open straight on this athlete's log (from a notification) */
+  initialAthleteId?: number | null;
+  initialWorkoutId?: number;
 };
 
 // ─────────────────────────────────────────────
@@ -146,7 +151,7 @@ function ErrorBox({ message, onRetry }: { message: string; onRetry?: () => void 
 // Component
 // ─────────────────────────────────────────────
 
-export default function CycleAthletesModal({ open, onClose, cycleId, cycleName, preferredDay }: Props) {
+export default function CycleAthletesModal({ open, onClose, cycleId, cycleName, preferredDay, currentUserId, initialAthleteId, initialWorkoutId }: Props) {
   useBodyScrollLock(open);
 
   // List
@@ -169,6 +174,7 @@ export default function CycleAthletesModal({ open, onClose, cycleId, cycleName, 
   const listReq = useRef(0);
   const logsReq = useRef(0);
   const pickerRef = useRef<HTMLDivElement | null>(null);
+  const draftsRef = useRef<ReplyDrafts>(new Map());
 
   // Fresh state every time the modal opens (or the cycle changes).
   useEffect(() => {
@@ -217,7 +223,7 @@ export default function CycleAthletesModal({ open, onClose, cycleId, cycleName, 
   }, [open, cycleId, searchQuery, listRefresh]);
 
   const loadLogs = useCallback(
-    async (athlete: AthleteInfo) => {
+    async (athlete: AthleteInfo, workoutId?: number) => {
       const reqId = ++logsReq.current;
       setLogsLoading(true);
       setLogsError(null);
@@ -230,7 +236,9 @@ export default function CycleAthletesModal({ open, onClose, cycleId, cycleName, 
         const logged = data.filter((d) => d.log).sort((a, b) => a.day_number - b.day_number);
         setDayLogs(logged);
         if (logged.length > 0) {
-          const preferred = logged.find((d) => d.day_number === preferredDay);
+          const preferred =
+            logged.find((d) => d.workout_id === workoutId) ??
+            logged.find((d) => d.day_number === preferredDay);
           setActiveDay((preferred ?? logged[logged.length - 1]).day_number);
         }
       } catch (err) {
@@ -242,6 +250,24 @@ export default function CycleAthletesModal({ open, onClose, cycleId, cycleName, 
     },
     [cycleId, preferredDay]
   );
+
+  useEffect(() => {
+    if (!open || !initialAthleteId) return;
+    let cancelled = false;
+    api
+      .get<AthleteInfo[]>(`/cycles/${cycleId}/athletes`)
+      .then((list) => {
+        const athlete = list.find((a) => a.id === initialAthleteId);
+        if (cancelled || !athlete) return; // otherwise the athlete list stays open
+        setSelected(athlete);
+        loadLogs(athlete, initialWorkoutId);
+      })
+      .catch(() => {}); // the list below shows its own error
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, cycleId, initialAthleteId, initialWorkoutId]);
 
   function handleSelectAthlete(athlete: AthleteInfo) {
     setSelected(athlete);
@@ -647,6 +673,16 @@ export default function CycleAthletesModal({ open, onClose, cycleId, cycleName, 
               </>
             )}
           </div>
+        )}
+
+        {selected && activeLog && !logsLoading && selected.id !== currentUserId && (
+          <LogReplyBox
+            key={`${selected.id}:${activeLog.workout_id}`}
+            workoutId={activeLog.workout_id}
+            athleteId={selected.id}
+            athleteName={detailName}
+            drafts={draftsRef.current}
+          />
         )}
       </div>
     </div>

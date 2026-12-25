@@ -298,12 +298,14 @@ async def list_messages(
 
 
 async def create_message(
-    db: AsyncSession, conv: Conversation, sender_id: int, raw_content: str
+    db: AsyncSession, conv: Conversation, sender_id: int, raw_content: str,
+    log_reply: dict | None = None,
 ) -> Message:
     msg = Message(
         conversation_id=conv.id,
         sender_id=sender_id,
         content=sanitize_message(raw_content),
+        log_reply=log_reply,
     )
     db.add(msg)
     await db.flush()

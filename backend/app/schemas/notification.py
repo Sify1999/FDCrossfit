@@ -12,6 +12,7 @@ class NotificationRead(BaseModel):
     day_number: int | None = None
     workout_id: int | None = None
     comment_id: int | None = None
+    actor_id: int | None = None
     is_read: bool
     created_at: datetime
 

@@ -18,6 +18,13 @@ export type DmMessage = {
   sender_id: number;
   content: string;
   created_at: string;
+  log_reply?: {
+    workout_id: number;
+    cycle_id: number;
+    cycle_name: string;
+    day_number: number;
+    coach_name: string;
+  } | null;
 };
 
 export type DmConversation = {
@@ -161,6 +168,7 @@ export function useDirectMessages(enabled: boolean, currentUserId: number | null
           const updated = { ...existing, last_message: message, last_message_at: message.created_at, unread: message.sender_id !== currentUserId && conversation_id !== activeRef.current };
           return [updated, ...prev.filter((c) => c.id !== conversation_id)];
         }
+        setTimeout(refresh, 0);
         return prev;
       });
 
@@ -191,12 +199,14 @@ export function useDirectMessages(enabled: boolean, currentUserId: number | null
     refresh();
     connect();
     const timer = setInterval(() => { if (!document.hidden) refresh(); }, POLL_MS);
-    document.addEventListener("visibilitychange", () => {
+    const onVisible = () => {
       if (!document.hidden) { refresh(); if (wsRef.current?.readyState !== WebSocket.OPEN) connect(); }
-    });
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearInterval(timer);
-      if (wsRef.current) wsRef.current.close();
+      document.removeEventListener("visibilitychange", onVisible);
+      if (wsRef.current) { wsRef.current.onclose = null; wsRef.current.close(); wsRef.current = null; }
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
     };
   }, [enabled, connect, refresh]);
@@ -212,7 +222,7 @@ export function useDirectMessages(enabled: boolean, currentUserId: number | null
     const v = version.current;
     api.get<MessagePageResponse>(`/messages/conversations/${activeConversationId}/messages?limit=50`)
       .then((res) => {
-        if (v !== version.current) return;
+        if (v !== version.current || activeRef.current !== activeConversationId) return;
         setMessages(res.items);
         setHasMore(res.has_more);
         res.items.forEach((m) => knownMessageIds.current.add(m.id));
@@ -253,7 +263,7 @@ export function useDirectMessages(enabled: boolean, currentUserId: number | null
   // ─── Sending ───────────────────────────────────────────────────────
 
   const sendMessage = useCallback(async (content: string) => {
-    if (sendingRef.current || !activeConversationId) return;
+    if (sendingRef.current || !activeConversationId) return false;
     sendingRef.current = true;
     setSendState("sending");
     try {
@@ -276,9 +286,11 @@ export function useDirectMessages(enabled: boolean, currentUserId: number | null
         return [updated, ...prev.filter((c) => c.id !== activeConversationId)];
       });
       setSendState("idle");
+      return true;
     } catch {
       setSendState("error");
       setTimeout(() => setSendState("idle"), 2000);
+      return false;
     } finally { sendingRef.current = false; }
   }, [activeConversationId]);
 

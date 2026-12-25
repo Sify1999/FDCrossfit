@@ -1,4 +1,5 @@
 from sqlalchemy import ForeignKey, Index, String
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -26,3 +27,5 @@ class Message(Base, TimestampMixin):
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     content: Mapped[str] = mapped_column(String(MESSAGE_MAX_LENGTH), nullable=False)
+    # Set only for a coach's reply to a workout log; NULL for normal messages.
+    log_reply: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
